@@ -3,7 +3,6 @@ export const FIELD = { width: 1280, height: 720 };
 export const STEP = 1 / 40;
 
 export const DAY_SECONDS = 58;
-export const SUMMARY_SECONDS = 3.4;
 export const BANNER_SECONDS = 2.2;
 
 export const GRID = { cols: 6, rows: 4 };
@@ -25,6 +24,10 @@ export const PLAYER = {
 
 export const START_COINS = 25;
 export const START_SEEDS = { tomato: 4, carrot: 4, pumpkin: 2, flower: 4, corn: 2, berry: 3, sunflower: 2 };
+export const START_COMPOST = 2;
+export const COMPOST_COST = 8;
+export const COMPOST_BUNDLE = 3;
+export const SUMMARY_SECONDS = 3.4;
 export const EXPANSION_KEY = 'sunfurrow.expansion';
 
 export const WATER_CAPACITY = 2;

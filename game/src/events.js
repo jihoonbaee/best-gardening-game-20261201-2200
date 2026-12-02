@@ -1,7 +1,7 @@
 export const SEASON_EVENTS = {
   spring: {
     key: 'spring', name: 'Blossom Fair', glyph: '✿', accent: '#d96a9a',
-    tagline: 'Flowers fetch one extra coin.',
+    tagline: 'Flowers fetch one extra coin, all season.',
     perk: 'flowerBonus', amount: 1,
   },
   summer: {
@@ -11,7 +11,7 @@ export const SEASON_EVENTS = {
   },
   autumn: {
     key: 'autumn', name: 'Harvest Moon', glyph: '☾', accent: '#c2702e',
-    tagline: 'Pumpkins fetch two extra coins.',
+    tagline: 'Pumpkins fetch two extra coins, all season.',
     perk: 'pumpkinBonus', amount: 2,
   },
   winter: {

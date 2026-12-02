@@ -22,6 +22,7 @@ export function createInput(canvas) {
   let down = false;
   let actions = 0;
   let tool = null;
+  let menu = null;
   const clicks = [];
   let mouse = { x: 0, y: 0 };
 
@@ -51,6 +52,16 @@ export function createInput(canvas) {
       if (!event.repeat) actions |= ACTION_HELP;
     } else if (event.code === 'KeyM' || event.code === 'KeyB') {
       if (!event.repeat) actions |= ACTION_SHOP;
+    } else if (event.code === 'KeyJ') {
+      if (!event.repeat) menu = 'calendar';
+    } else if (event.code === 'KeyC') {
+      if (!event.repeat) menu = 'calendar';
+    } else if (event.code === 'KeyV') {
+      if (!event.repeat) menu = 'village';
+    } else if (event.code === 'KeyK') {
+      if (!event.repeat) menu = 'market';
+    } else if (event.code === 'KeyO' || event.code === 'Comma') {
+      if (!event.repeat) menu = 'settings';
     } else if (event.code === 'Space') {
       if (!event.repeat) actions |= ACTION_CONFIRM;
     } else if (event.code === 'Escape') {
@@ -92,6 +103,11 @@ export function createInput(canvas) {
     takeTool() {
       const taken = tool;
       tool = null;
+      return taken;
+    },
+    takeMenu() {
+      const taken = menu;
+      menu = null;
       return taken;
     },
     takeActions() {
