@@ -20,7 +20,7 @@ import {
   type DossierCaps,
 } from './vendor/makefun-game.ts';
 
-const VERSION = '1.1.0';
+const VERSION = '2.0.0';
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
