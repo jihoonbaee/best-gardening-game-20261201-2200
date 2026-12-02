@@ -139,6 +139,18 @@ export function confetti(store, x, y, count, colours) {
   }
 }
 
+export function heartPuff(store, x, y, count = 5) {
+  const rand = store.random ?? Math.random;
+  for (let i = 0; i < count; i += 1) {
+    allocate(store, 'heart', x + (rand() - 0.5) * 34, y + (rand() - 0.5) * 16, {
+      vy: -26 - rand() * 34,
+      vx: (rand() - 0.5) * 30,
+      life: 0.9 + rand() * 0.6,
+      size: 5 + rand() * 3,
+    });
+  }
+}
+
 export function plantPuff(store, x, y) {
   const rand = store.random ?? Math.random;
   for (let i = 0; i < 7; i += 1) {

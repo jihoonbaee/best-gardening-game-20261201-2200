@@ -2,11 +2,16 @@ import { STEP, DAY_SECONDS } from './config.js';
 import { createRandom } from './random.js';
 import { createWorld } from './world.js';
 import { createInput, ACTION_CONFIRM, ACTION_PAUSE, ACTION_SLEEP, ACTION_HELP, ACTION_SHOP } from './input.js';
-import { createRenderer, SCREEN_PLAY, SCREEN_SHOP, SCREEN_HELP, SCREEN_TITLE } from './render.js';
+import {
+  createRenderer, SCREEN_PLAY, SCREEN_SHOP, SCREEN_HELP, SCREEN_TITLE, SCREEN_JOURNAL,
+} from './render.js';
 import { hitTest } from './ui.js';
 import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
 import { TUTORIAL_STEPS } from './tutorial.js';
+import {
+  loadSettings, saveSettings, readSave, saveGame, restoreState, clearSave,
+} from './save.js';
 
 const MAX_FRAME = 0.25;
 
@@ -21,10 +26,22 @@ const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() 
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
+const persistedSettings = shot ? null : loadSettings();
 let world = createWorld(createRandom(seed));
+if (!shot) {
+  const saved = readSave();
+  if (saved) {
+    restoreState(world.state, saved);
+    world.refreshSeason();
+    world.state.settings = { ...persistedSettings, ...world.state.settings };
+  } else {
+    world.state.settings = { ...persistedSettings };
+  }
+}
 window.__getSunfurrow = () => world;
 const renderer = createRenderer(canvas);
 const audio = createAudio();
+audio.setEnabled(world.state.settings.sound !== false);
 
 function announce(message) {
   status.textContent = message;
@@ -42,16 +59,42 @@ function runShot() {
   requestAnimationFrame(paint);
 }
 
-function freshWorld() {
-  world = createWorld(createRandom(seed + 1));
+function freshWorld(keepSettings = true) {
+  const settings = world.state.settings;
+  world = createWorld(createRandom(seed + Math.floor(Math.random() * 1000)));
+  window.__getSunfurrow = () => world;
+  if (keepSettings) world.state.settings = { ...settings };
+  return world;
+}
+
+function autosave() {
+  if (shot) return;
+  if (world.state.settings.autosave === false) return;
+  saveGame(world.state);
+}
+
+function applySettings() {
+  world.state.settings = { ...world.state.settings };
+  audio.setEnabled(world.state.settings.sound !== false);
+  if (!shot) saveSettings(world.state.settings);
 }
 
 function startGame() {
-  freshWorld();
+  audio.unlock();
   audio.dawn();
-  world.state.banner = { text: `Day 1 — ${world.state.season.name}`, time: 2.2 };
-  world.state.tutorial = { step: 0, active: true };
-  announce('Sunfurrow. A short garden guide is open; press Enter or click to continue.');
+  if (!world.state.loadedSave) {
+    world.state.banner = { text: `Day 1 — ${world.state.season.name}`, time: 2.2 };
+    if (!world.state.tutorialSeen) {
+      world.state.tutorial = { step: 0, active: true };
+      announce('Sunfurrow. A short garden guide is open; press Enter or click to continue.');
+    } else {
+      announce('Welcome back to Sunfurrow.');
+    }
+  } else {
+    world.state.banner = { text: `Day ${world.state.day} — ${world.state.season.name}`, time: 2.2 };
+    world.state.tutorial = null;
+    announce(`Welcome back. Day ${world.state.day}, ${world.state.coins}¢ in the purse.`);
+  }
   return SCREEN_PLAY;
 }
 
@@ -61,10 +104,18 @@ function advanceTutorial() {
   tutorial.step += 1;
   if (tutorial.step >= TUTORIAL_STEPS.length) {
     tutorial.active = false;
-    announce('Water the beds, plant the seeds, and grow a little paradise.');
+    world.state.tutorialSeen = true;
+    autosave();
+    announce('Water, plant, compost, harvest — and open the journal to meet the village.');
   } else {
     announce(`Guide step ${tutorial.step + 1} of ${TUTORIAL_STEPS.length}.`);
   }
+}
+
+function openJournal(tab) {
+  world.state.journalTab = tab || world.state.journalTab || 'calendar';
+  announce(`Journal: ${world.state.journalTab}. Tab buttons switch pages; Esc closes.`);
+  return SCREEN_JOURNAL;
 }
 
 function runGame() {
@@ -74,20 +125,122 @@ function runGame() {
   let last = performance.now();
   let accumulator = 0;
 
+  window.__getScreen = () => screen;
+
   function startDay() {
     world.beginDayEnd();
     audio.dawn();
+    announce('The day is done. Read the summary, then start the next day.');
   }
 
   function endSummary() {
     world.finishDay();
     audio.dawn();
+    autosave();
+    announce(`Day ${world.state.day} begins. ${world.state.festivalActive ? 'A festival day!' : ''}`);
+  }
+
+  function toggleSetting(key) {
+    const settings = world.state.settings;
+    if (key === 'motion') settings.reducedMotion = !settings.reducedMotion;
+    else settings[key] = !settings[key];
+    applySettings();
+    autosave();
+    const on = key === 'motion' ? settings.reducedMotion : settings[key];
+    announce(`${key === 'motion' ? 'Reduced motion' : key}: ${on ? 'on' : 'off'}.`);
+  }
+
+  function journalAction(id) {
+    if (!id) return;
+    if (id !== 'settings-reset') world.state.confirmReset = false;
+    if (id === 'journal-close') {
+      screen = SCREEN_PLAY;
+      announce('Back to the garden.');
+      return;
+    }
+    if (id.startsWith('tab-')) {
+      world.state.journalTab = id.slice(4);
+      return;
+    }
+    if (id.startsWith('gift-')) {
+      const key = id.slice(5);
+      const result = world.giftVillager(key);
+      if (result.ok) {
+        audio.chime();
+        announce(`Gifted a ${result.crop} to ${result.villager.name}. ${result.villager.gift}`);
+        autosave();
+      } else if (result.reason === 'already') {
+        announce(`${result.villager.name} already received a gift today.`);
+      } else {
+        announce(`${result.villager.name} would love a ${result.crop} from the basket.`);
+      }
+      return;
+    }
+    if (id === 'market-sell') {
+      const earned = world.sellBasket();
+      if (earned > 0) {
+        audio.chime();
+        announce(`Sold the basket for ${earned}¢.`);
+        autosave();
+      } else {
+        announce('The basket is empty.');
+      }
+      return;
+    }
+    if (id.startsWith('settings-')) {
+      const action = id.slice(9);
+      if (action === 'save') {
+        const ok = saveGame(world.state);
+        saveSettings(world.state.settings);
+        announce(ok ? 'Garden saved to this browser.' : 'No browser storage is available to save.');
+        return;
+      }
+      if (action === 'load') {
+        const saved = readSave();
+        if (saved && restoreState(world.state, saved)) {
+          world.refreshSeason();
+          world.state.settings = loadSettings();
+          audio.setEnabled(world.state.settings.sound !== false);
+          screen = SCREEN_PLAY;
+          announce(`Loaded day ${world.state.day}. Welcome back.`);
+        } else {
+          announce('No saved garden was found.');
+        }
+        return;
+      }
+      if (action === 'reset') {
+        if (!world.state.confirmReset) {
+          world.state.confirmReset = true;
+          announce('Click Reset garden again to clear the save and begin a new year.');
+          return;
+        }
+        clearSave();
+        freshWorld();
+        world.state.loadedSave = false;
+        world.state.confirmReset = false;
+        world.state.tutorialSeen = false;
+        world.state.tutorial = null;
+        screen = SCREEN_TITLE;
+        announce('A fresh garden is ready. Press Enter to begin.');
+        return;
+      }
+      if (action === 'close') {
+        screen = SCREEN_PLAY;
+        announce('Back to the garden.');
+      }
+      return;
+    }
+    if (id.startsWith('setting-')) {
+      const key = id.slice(8);
+      if (['sound', 'motion', 'hints', 'autosave'].includes(key)) toggleSetting(key);
+      return;
+    }
   }
 
   function handleAction(target) {
     const id = target && target.id;
     if (screen === SCREEN_TITLE) {
-      if (id === 'start') screen = startGame();
+      if (id === 'start' || id === 'title') screen = startGame();
       return;
     }
 
@@ -113,6 +266,11 @@ function runGame() {
       return;
     }
 
+    if (screen === SCREEN_JOURNAL) {
+      journalAction(id);
+      return;
+    }
+
     if (screen === SCREEN_HELP) {
       screen = SCREEN_PLAY;
       return;
@@ -121,11 +279,21 @@ function runGame() {
     if (screen === SCREEN_SHOP) {
       if (id === 'shop-close') {
         screen = SCREEN_PLAY;
+      } else if (id === 'compost') {
+        const bought = world.buyCompost();
+        if (bought) {
+          audio.chime();
+          announce(`Bought ${bought.count} compost for ${bought.cost}¢.`);
+          autosave();
+        } else {
+          announce('Not enough coins for compost.');
+        }
       } else if (id && id.startsWith('buy-')) {
         const key = id.slice(4);
         if (world.buySeed(key)) {
           audio.chime();
           announce(`Bought a ${key} seed.`);
+          autosave();
         } else {
           announce('Not enough coins for that seed.');
         }
@@ -135,6 +303,7 @@ function runGame() {
         if (bought) {
           audio.chime();
           announce(`Upgraded to ${bought.name}.`);
+          autosave();
         } else {
           announce('That upgrade is not available yet.');
         }
@@ -143,6 +312,7 @@ function runGame() {
         if (bought) {
           audio.chime();
           announce(bought.title);
+          autosave();
         } else {
           announce('Not enough coins to expand yet.');
         }
@@ -158,11 +328,47 @@ function runGame() {
       if (!world.state.summary) startDay();
       return;
     }
+    if (id === 'settings') {
+      screen = openJournal('settings');
+      return;
+    }
+    if (id === 'calendar') {
+      screen = openJournal('calendar');
+      return;
+    }
+    if (id === 'market' || id === 'coins') {
+      screen = openJournal('market');
+      return;
+    }
+    if (id === 'awards') {
+      screen = openJournal('awards');
+      return;
+    }
+    if (id === 'order-info') {
+      screen = openJournal('village');
+      return;
+    }
+    if (id === 'order-gift') {
+      const key = world.state.order && world.state.order.villager;
+      if (!key) return;
+      const result = world.giftVillager(key);
+      if (result.ok) {
+        audio.chime();
+        announce(`Gifted a ${result.crop} to ${result.villager.name}. ${result.villager.gift}`);
+        autosave();
+      } else if (result.reason === 'already') {
+        announce(`${result.villager.name} already received a gift today.`);
+      } else {
+        announce(`${result.villager.name} would love a ${result.crop} from the basket. Open the village journal with V.`);
+      }
+      return;
+    }
     if (id === 'sell') {
       const earned = world.sellBasket();
       if (earned > 0) {
         audio.chime();
         announce(`Sold the basket for ${earned}¢.`);
+        autosave();
       } else {
         announce('The basket is empty.');
       }
@@ -177,6 +383,7 @@ function runGame() {
       if (reward > 0) {
         audio.chime();
         announce(`Delivered the order for ${reward}¢.`);
+        autosave();
       } else {
         announce('The order needs produce you do not have yet.');
       }
@@ -198,6 +405,7 @@ function runGame() {
       if (events !== 0) {
         world.swing();
         audio.playEvents(events);
+        if (world.state.player.tool === 'harvest') autosave();
       }
     }
   }
@@ -207,22 +415,23 @@ function runGame() {
     if (actions & ACTION_CONFIRM) {
       if (screen === SCREEN_TITLE) {
         screen = startGame();
-        audio.unlock();
       } else if (world.state.tutorial && world.state.tutorial.active) {
         advanceTutorial();
       } else if (world.state.seasonReport) {
         world.dismissSeasonReport();
+      } else if (world.state.celebration) {
+        world.state.celebration = null;
       } else if (world.state.win) {
         world.dismissWin();
         announce('The garden keeps growing. Keep gardening!');
-      } else if (screen === SCREEN_HELP || screen === SCREEN_SHOP) {
+      } else if (screen === SCREEN_HELP || screen === SCREEN_SHOP || screen === SCREEN_JOURNAL) {
         screen = SCREEN_PLAY;
       } else if (world.state.summary) {
         endSummary();
       }
     }
     if (actions & ACTION_PAUSE) {
-      if (screen === SCREEN_HELP || screen === SCREEN_SHOP) screen = SCREEN_PLAY;
+      if (screen === SCREEN_HELP || screen === SCREEN_SHOP || screen === SCREEN_JOURNAL) screen = SCREEN_PLAY;
     }
     if (actions & ACTION_SLEEP) {
       if (screen === SCREEN_PLAY && !world.state.summary && !world.state.win && !(world.state.tutorial && world.state.tutorial.active) && !world.state.seasonReport) startDay();
@@ -235,8 +444,12 @@ function runGame() {
       if (screen === SCREEN_SHOP) screen = SCREEN_PLAY;
       else if (screen === SCREEN_PLAY) screen = SCREEN_SHOP;
     }
+    const menu = input.takeMenu();
+    if (menu && (screen === SCREEN_PLAY || screen === SCREEN_JOURNAL)) {
+      screen = openJournal(menu);
+    }
     const tool = input.takeTool();
-    if (tool && !(world.state.tutorial && world.state.tutorial.active)) {
+    if (tool && screen === SCREEN_PLAY && !(world.state.tutorial && world.state.tutorial.active)) {
       world.state.player.tool = tool;
       announce(`Tool: ${tool}.`);
     }
@@ -252,11 +465,13 @@ function runGame() {
     const clicks = input.takeClicks();
     for (const click of clicks) {
       audio.unlock();
-      const target = screen === SCREEN_PLAY || screen === SCREEN_SHOP ? hitTest(world.state, click.x, click.y, screen) : null;
       if (screen === SCREEN_TITLE) {
         screen = startGame();
         break;
       }
+      const target = screen === SCREEN_PLAY || screen === SCREEN_SHOP || screen === SCREEN_JOURNAL
+        ? hitTest(world.state, click.x, click.y, screen)
+        : null;
       handleAction(target);
     }
 
@@ -265,24 +480,23 @@ function runGame() {
       return;
     }
 
-    const paused = (world.state.tutorial && world.state.tutorial.active) || world.state.seasonReport || world.state.win;
+    const paused = (world.state.tutorial && world.state.tutorial.active) || world.state.seasonReport
+      || world.state.win || screen === SCREEN_HELP || screen === SCREEN_SHOP || screen === SCREEN_JOURNAL;
     accumulator += dt;
     const dir = input.direction();
     while (accumulator >= STEP && !world.state.summary && !paused) {
       world.step(STEP, dir.x, dir.y);
       accumulator -= STEP;
     }
-    if (world.state.summary) {
-      accumulator = 0;
-      world.state.summary.time -= dt;
-      if (world.state.summary.time <= 0) endSummary();
-    }
+    if (world.state.summary) accumulator = 0;
 
     if (world.state.clock >= DAY_SECONDS && !world.state.summary && !paused) {
       world.beginDayEnd();
     }
 
-    hover = screen === SCREEN_PLAY || screen === SCREEN_SHOP ? hitTest(world.state, input.mouse().x, input.mouse().y, screen) : null;
+    hover = screen === SCREEN_PLAY || screen === SCREEN_SHOP || screen === SCREEN_JOURNAL
+      ? hitTest(world.state, input.mouse().x, input.mouse().y, screen)
+      : null;
 
     renderer.draw(world.state, screen, hover, input.mouse());
   }
