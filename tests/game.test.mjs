@@ -2,22 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { createWorld, isHarvestable, cropStage, comboMultiplier, EVENT_HOE, EVENT_WEED } from '../game/src/world.js';
+import { createWorld, isHarvestable, cropStage, comboMultiplier, EVENT_HOE, EVENT_WEED, EVENT_FEED } from '../game/src/world.js';
 import { createRandom } from '../game/src/random.js';
 import { createParticles, splash, stepParticles } from '../game/src/particles.js';
 import { GRID, MARKET_GOAL, START_SEEDS, START_COINS, DAY_SECONDS } from '../game/src/config.js';
 import { CROPS, CROP_KEYS } from '../game/src/crops.js';
 import { SEASON_EVENTS, eventForSeason } from '../game/src/events.js';
+import { seasonForDay, seasonLoves } from '../game/src/seasons.js';
 import { VILLAGERS } from '../game/src/villagers.js';
-import { TOOL_KEYS, TOOL_LEVELS, waterCapacity, nextUpgrade } from '../game/src/tools.js';
+import { TOOL_KEYS, TOOL_ORDER, TOOL_LEVELS, waterCapacity, nextUpgrade } from '../game/src/tools.js';
 import { createWeather, weatherBits, weatherForDay, WEATHER_KINDS } from '../game/src/weather.js';
 import { dayMood, atmosphericTints, shadowStrength, DAY_MOODS } from '../game/src/lighting.js';
 import { growthVisual, windSway, stagePulse } from '../game/src/growth.js';
 import { TUTORIAL_STEPS } from '../game/src/tutorial.js';
+import { QUALITIES, qualityChances, rollQuality, qualityMultiplier } from '../game/src/quality.js';
+import { createMarket, advanceMarket, hotCropForDay, marketEntry, cropMarketPrice } from '../game/src/market.js';
+import { ACHIEVEMENTS, evaluateAchievements } from '../game/src/achievements.js';
+import { makeQuest, advanceQuest, questProgress } from '../game/src/quests.js';
+import { serializeState, restoreState, saveGame, readSave, clearSave, DEFAULT_SETTINGS, SAVE_VERSION } from '../game/src/save.js';
 import {
   calendarRect, coinsRect, sleepRect, orderRect, eventRect, almanacRect, ledgerRect,
   toolRect, seedRect, sellRect, shopButtonRect, basketRect, goalRect, hitTest,
-  shopBuyRect, shopUpgradeRect,
+  shopBuyRect, shopUpgradeRect, shopCompostRect, settingsRect, orderGiftRect,
+  journalTabRect, journalCloseRect, journalContentRect, journalGiftRect, marketSellRect,
+  settingsRowRect, settingsActionRect, summaryRect,
 } from '../game/src/ui.js';
 
 const overlap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
@@ -106,7 +114,8 @@ test('HUD panels and beds do not overlap', () => {
     event: eventRect(), almanac: almanacRect(), ledger: ledgerRect(), sell: sellRect(),
     shop: shopButtonRect(), basket: basketRect(), goal: goalRect(),
   };
-  for (let i = 0; i < 3; i += 1) panels[`tool${i}`] = toolRect(i);
+  for (let i = 0; i < TOOL_ORDER.length; i += 1) panels[`tool${i}`] = toolRect(i);
+  panels.settings = settingsRect();
   for (let i = 0; i < CROP_KEYS.length; i += 1) panels[`seed${i}`] = seedRect(i);
   const names = Object.keys(panels);
   for (let i = 0; i < names.length; i += 1) {
@@ -243,6 +252,8 @@ test('villagers give varied orders and seasonal events carry real perks', () => 
   }
   world.state.day = 18;
   world.refreshSeason();
+  world.state.festivalActive = false;
+  for (const key of Object.keys(world.state.market.crops)) world.state.market.crops[key].mult = 1;
   world.state.basket.pumpkin = 1;
   world.state.coins = 0;
   world.state.stats.sold = 0;
@@ -384,4 +395,252 @@ test('shop hit testing reaches every seed and tool upgrade row', () => {
     assert.equal(hitTest(world.state, rect.x + 4, rect.y + 4, 'shop').id, `upgrade-${key}`);
   }
   assert.equal(hitTest(world.state, 4, 4, 'shop').id, 'shop-close');
+  const compost = shopCompostRect();
+  assert.equal(hitTest(world.state, compost.x + 4, compost.y + 4, 'shop').id, 'compost');
+});
+
+
+test('crop quality tiers roll higher on rich, loved, combo harvests', () => {
+  assert.equal(QUALITIES.length, 3);
+  const weak = qualityChances({ fertility: 0, loved: false, combo: 1, snips: 1 });
+  const strong = qualityChances({ fertility: 3, loved: true, combo: 12, snips: 3 });
+  assert.ok(strong.gold > weak.gold);
+  assert.ok(strong.silver > weak.silver);
+  assert.equal(rollQuality(() => 0.001, { fertility: 3, loved: true, combo: 12, snips: 3 }), 2);
+  assert.equal(rollQuality(() => 0.999, { fertility: 0, loved: false, combo: 1, snips: 1 }), 0);
+  assert.ok(qualityMultiplier(2) > qualityMultiplier(0));
+  assert.ok(qualityMultiplier(1) > qualityMultiplier(0));
+});
+
+test('the market drifts daily, names a hot crop and keeps history', () => {
+  const a = createMarket(5);
+  const b = createMarket(5);
+  assert.deepEqual(a, b);
+  assert.equal(Object.keys(a.crops).length, CROP_KEYS.length);
+  assert.ok(CROP_KEYS.includes(a.hot));
+  assert.ok(a.crops[a.hot].mult >= a.crops[a.hot].trend * 0 + 0.9);
+  assert.equal(hotCropForDay(4, SEASON_EVENTS.autumn), 'pumpkin');
+  const world = createWorld(createRandom(71));
+  world.state.day = 4;
+  const before = world.state.market.crops.tomato.mult;
+  const advanced = advanceMarket(world.state, 5, world.state.event);
+  assert.equal(advanced.market.day, 5);
+  assert.equal(advanced.history.tomato.length, 1);
+  assert.ok(typeof advanced.market.crops.tomato.mult === 'number');
+  assert.ok(before > 0);
+  const entry = marketEntry(world.state, 'tomato');
+  assert.equal(entry.key, 'tomato');
+  assert.ok(cropMarketPrice(world.state, 'tomato', 2) > cropMarketPrice(world.state, 'tomato', 0));
+});
+
+test('compost builds soil fertility, is consumed and lifts growth', () => {
+  const world = createWorld(createRandom(72));
+  const bed = world.state.beds[0][0];
+  bed.tilled = true;
+  world.state.compost = 5;
+  assert.equal(bed.fertility, 0);
+  assert.equal(world.act(bed, 'feed', 'tomato'), EVENT_FEED);
+  assert.equal(bed.fertility, 1);
+  assert.equal(world.state.compost, 4);
+  assert.equal(world.state.stats.composted, 1);
+  world.act(bed, 'feed', 'tomato');
+  world.act(bed, 'feed', 'tomato');
+  assert.equal(bed.fertility, 3);
+  assert.equal(world.act(bed, 'feed', 'tomato'), 32);
+  assert.equal(world.state.compost, 2);
+  world.state.seeds.tomato = 1;
+  world.state.player.tool = 'seed';
+  assert.ok(world.act(bed, 'seed', 'tomato') & 1);
+  bed.wet = 2;
+  const progress = bed.crop.progress;
+  world.beginDayEnd();
+  assert.ok(bed.crop.progress > progress);
+});
+
+test('gifts and quests deepen villager relationships', () => {
+  const world = createWorld(createRandom(73));
+  world.state.basket.flower = 2;
+  world.state.qualityBasket.flower = [2, 0, 0];
+  const before = world.state.hearts.marigold;
+  const gift = world.giftVillager('marigold');
+  assert.equal(gift.ok, true);
+  assert.equal(world.state.basket.flower, 1);
+  assert.equal(world.state.hearts.marigold, before + 2);
+  assert.equal(world.state.stats.gifts, 1);
+  assert.equal(world.giftVillager('marigold').reason, 'already');
+
+  const order = world.state.order;
+  world.state.basket[order.crop] = order.count;
+  world.state.qualityBasket[order.crop] = [order.count, 0, 0];
+  world.state.quest = {
+    id: 'test-quest', villager: 'poppy', title: 'Test Pie',
+    steps: [
+      { crop: order.crop, need: 1, progress: 0 },
+      { crop: order.crop, need: 1, progress: 0 },
+    ],
+    reward: 25, done: false,
+  };
+  const coins = world.state.coins;
+  const reward = world.deliverOrder();
+  assert.ok(reward > 0);
+  assert.equal(world.state.quest.done, true);
+  assert.equal(world.state.coins, coins + reward + 25);
+  assert.ok(world.state.hearts.poppy >= 1);
+  assert.equal(world.state.stats.orders, 1);
+});
+
+test('quest helpers track progress and completion', () => {
+  const quest = makeQuest(createRandom(74), seasonForDay(1).season, 3);
+  assert.ok(quest.steps.length >= 2);
+  assert.ok(quest.reward > 0);
+  const first = quest.steps[0];
+  const result = advanceQuest(quest, first.crop, first.need);
+  assert.equal(result.progressed, first.need);
+  assert.equal(first.progress, first.need);
+  const p = questProgress(quest);
+  assert.equal(p.done, first.need);
+  for (const step of quest.steps) advanceQuest(quest, step.crop, step.need);
+  assert.equal(quest.done, true);
+  assert.equal(questProgress(quest).done, p.total);
+});
+
+test('achievements unlock once and queue visible toasts', () => {
+  const world = createWorld(createRandom(75));
+  world.state.stats.harvested = 1;
+  world.state.stats.goldHarvest = 1;
+  const unlocked = evaluateAchievements(world.state);
+  const keys = unlocked.map((a) => a.key);
+  assert.ok(keys.includes('first-harvest'));
+  assert.ok(keys.includes('gold-crop'));
+  assert.ok(world.state.toasts.length >= 2);
+  assert.equal(evaluateAchievements(world.state).length, 0);
+  assert.equal(ACHIEVEMENTS.length, 12);
+  assert.ok(ACHIEVEMENTS.every((a) => a.title && a.desc && typeof a.check === 'function'));
+});
+
+test('save/load round-trips the garden through browser storage', () => {
+  const store = new Map();
+  const storage = {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, value),
+    removeItem: (key) => store.delete(key),
+  };
+  const world = createWorld(createRandom(76));
+  world.state.day = 9;
+  world.state.coins = 219;
+  world.state.beds[0][0] = { tilled: true, wet: 2, weed: false, fertility: 3, crop: { key: 'pumpkin', progress: 0.7 } };
+  world.state.hearts.marigold = 4;
+  world.state.basket.tomato = 3;
+  world.state.qualityBasket.tomato = [1, 1, 1];
+  world.state.achievements['first-seed'] = { day: 1 };
+  assert.equal(saveGame(world.state, storage), true);
+  const data = readSave(storage);
+  assert.equal(data.version, SAVE_VERSION);
+  assert.equal(serializeState(world.state).day, 9);
+
+  const loaded = createWorld(createRandom(99));
+  assert.equal(restoreState(loaded.state, data), true);
+  assert.equal(loaded.state.day, 9);
+  assert.equal(loaded.state.coins, 219);
+  assert.equal(loaded.state.beds[0][0].fertility, 3);
+  assert.equal(loaded.state.beds[0][0].crop.key, 'pumpkin');
+  assert.equal(loaded.state.hearts.marigold, 4);
+  assert.deepEqual(loaded.state.qualityBasket.tomato, [1, 1, 1]);
+  assert.equal(loaded.state.loadedSave, true);
+  assert.deepEqual(loaded.state.settings.sound, DEFAULT_SETTINGS.sound);
+  assert.equal(clearSave(storage), true);
+  assert.equal(readSave(storage), null);
+});
+
+test('the journal reaches calendar, village, market, awards and settings', () => {
+  const world = createWorld(createRandom(77));
+  for (let i = 0; i < 5; i += 1) {
+    const r = journalTabRect(i);
+    const hit = hitTest(world.state, r.x + 4, r.y + 4, 'journal');
+    assert.equal(hit.id, ['tab-calendar', 'tab-village', 'tab-market', 'tab-awards', 'tab-settings'][i]);
+  }
+  const close = journalCloseRect();
+  assert.equal(hitTest(world.state, close.x + 4, close.y + 4, 'journal').id, 'journal-close');
+  world.state.journalTab = 'village';
+  const gift = journalGiftRect(0);
+  assert.equal(hitTest(world.state, gift.x + 4, gift.y + 4, 'journal').id, 'gift-marigold');
+  world.state.journalTab = 'market';
+  const sell = marketSellRect();
+  assert.equal(hitTest(world.state, sell.x + 4, sell.y + 4, 'journal').id, 'market-sell');
+  world.state.journalTab = 'settings';
+  const row = settingsRowRect(0);
+  assert.equal(hitTest(world.state, row.x + 4, row.y + 4, 'journal').id, 'setting-sound');
+  const action = settingsActionRect(0);
+  assert.equal(hitTest(world.state, action.x + 4, action.y + 4, 'journal').id, 'settings-save');
+  const c = journalContentRect();
+  assert.ok(c.w > 850 && c.h > 450);
+});
+
+test('the day summary reports earnings, growth, quests and tomorrow', () => {
+  const world = createWorld(createRandom(78));
+  world.state.player.tool = 'harvest';
+  world.state.basket.tomato = 1;
+  world.state.qualityBasket.tomato = [1, 0, 0];
+  world.state.coins = 40;
+  world.sellBasket();
+  const bed = world.state.beds[0][0];
+  bed.tilled = true;
+  bed.wet = 2;
+  bed.crop = { key: 'tomato', progress: 0.7 };
+  const summary = world.beginDayEnd();
+  assert.ok(summary);
+  assert.equal(summary.day, 1);
+  assert.ok(summary.earned > 0);
+  assert.ok(summary.grew.length >= 1);
+  assert.ok('nextSeason' in summary);
+  assert.ok(Array.isArray(summary.achievements));
+  assert.ok(summary.marketHot);
+  assert.ok(summary.crops >= 1);
+  assert.ok(summaryRect().w >= 600);
+  world.finishDay();
+  assert.equal(world.state.summary, null);
+  assert.equal(world.state.day, 2);
+});
+
+
+test('festival days arrive on schedule and lift every market sale', () => {
+  const world = createWorld(createRandom(79));
+  world.state.day = 3;
+  world.refreshSeason();
+  assert.equal(world.state.festivalActive, false);
+  world.finishDay();
+  assert.equal(world.state.day, 4);
+  assert.equal(world.state.festivalActive, true);
+  assert.equal(world.state.stats.festivals, 1);
+  assert.match(world.state.banner.text, /festival/i);
+  assert.equal(world.state.event.key, 'spring');
+
+  const a = createWorld(createRandom(80));
+  a.state.day = 4;
+  a.refreshSeason();
+  a.state.basket.tomato = 5;
+  a.state.qualityBasket.tomato = [5, 0, 0];
+  const festivalEarned = a.sellBasket();
+
+  const b = createWorld(createRandom(80));
+  b.state.day = 4;
+  b.refreshSeason();
+  b.state.festivalActive = false;
+  b.state.basket.tomato = 5;
+  b.state.qualityBasket.tomato = [5, 0, 0];
+  const normalEarned = b.sellBasket();
+  assert.ok(festivalEarned > normalEarned);
+});
+
+test('quality baskets pay more than common and sell clears every tier', () => {
+  const world = createWorld(createRandom(81));
+  world.state.market.crops.tomato.mult = 1;
+  world.state.festivalActive = false;
+  world.state.basket.tomato = 3;
+  world.state.qualityBasket.tomato = [1, 1, 1];
+  const earned = world.sellBasket();
+  const commonPrice = cropMarketPrice(world.state, 'tomato', 0, seasonLoves(CROPS.tomato, world.state.season), 0);
+  assert.ok(earned > commonPrice * 3);
+  assert.equal(world.state.basket.tomato, 0);
+  assert.deepEqual(world.state.qualityBasket.tomato, [0, 0, 0]);
 });
