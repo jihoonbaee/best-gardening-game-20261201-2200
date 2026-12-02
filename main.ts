@@ -20,12 +20,12 @@ import {
   type DossierCaps,
 } from './vendor/makefun-game.ts';
 
-const VERSION = '2.0.0';
+const VERSION = '3.0.0';
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 const LIMITS: DossierCaps = {
-  text_max_bytes: 163840,
+  text_max_bytes: 460800,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
   game_max_bytes: 50331648,

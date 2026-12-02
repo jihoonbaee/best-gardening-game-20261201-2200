@@ -1,6 +1,6 @@
 [
-  { "name": "1-title.jpg", "query": "?shot=title&seed=1" },
-  { "name": "2-spring.jpg", "query": "?shot=spring&seed=1" },
-  { "name": "3-summer-harvest.jpg", "query": "?shot=summer-harvest&seed=1" },
-  { "name": "4-autumn-winter.jpg", "query": "?shot=autumn-winter&seed=1" }
+  { "name": "1-board.jpg", "query": "?shot=board&seed=1" },
+  { "name": "2-midgame.jpg", "query": "?shot=midgame&seed=1" },
+  { "name": "3-festival.jpg", "query": "?shot=festival&seed=1" },
+  { "name": "4-summary.jpg", "query": "?shot=summary&seed=1" }
 ]
