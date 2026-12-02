@@ -6,6 +6,7 @@ import { EVENT_PLANT, EVENT_WATER, EVENT_HARVEST, EVENT_HOE, EVENT_WEED, EVENT_D
 export function createAudio() {
   let context = null;
   let master = null;
+  let enabled = true;
 
   function ensure() {
     if (context) return;
@@ -13,7 +14,7 @@ export function createAudio() {
     if (!Ctor) return;
     context = new Ctor();
     master = context.createGain();
-    master.gain.value = 0.32;
+    master.gain.value = enabled ? 0.32 : 0;
     master.connect(context.destination);
   }
 
@@ -113,5 +114,10 @@ export function createAudio() {
     tone(1046, t + 0.38, 0.3, 'triangle', 0.28);
   }
 
-  return { unlock, playEvents, chime, dawn, fanfare };
+  function setEnabled(on) {
+    enabled = on !== false;
+    if (master) master.gain.value = enabled ? 0.32 : 0;
+  }
+
+  return { unlock, setEnabled, playEvents, chime, dawn, fanfare };
 }

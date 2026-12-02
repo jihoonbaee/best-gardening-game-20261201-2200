@@ -1,79 +1,93 @@
-# SUNFURROW v2 build report
+# SUNFURROW v3 build report
 
 ## Result
 
-SUNFURROW v2 is a finished, offline static canvas gardening game. It loads with no
-network request, uses no external library, and implements a full year-long loop: till,
-plant, water, grow through five visible stages, harvest with a combo, sell or fill
-villager orders, buy seeds and tool upgrades, expand the beds, follow seasonal festivals
-and weather, advance the calendar, and win the 300¢ Garden of the Year goal. A first-run
-guide teaches the loop, and each season change writes a summary of what the garden did.
+SUNFURROW v3.0.0 is a finished, offline static canvas gardening game for the final round
+of `best-gardening-game-20261201-2200`. It loads with no network request, uses no external
+library, and runs a year-long loop: till, compost, plant, water, grow through five visible
+stages, harvest with combos and quality rolls, sell into a moving market, fill villager
+orders, raise hearts with gifts, finish village quests, follow the seasonal calendar and
+festival days, unlock achievements, read a full day summary, and win the 300¢ Garden of
+the Year goal. The whole year autosaves to localStorage and can be saved, loaded or reset
+from Settings.
 
-Version 2 began from the v1 entry that scored **rank 927 / 5501**. The rebuild keeps the
-same deterministic `?shot=` contract and `node --test` suite, then deepens the garden,
-the economy and the feel.
+This final-round entry began from the submitted v2 repository (the v2 build scored
+**rank 186 / 6068** in round 3; v1 scored 927 / 5501). v3 keeps the deterministic
+`?shot=` and `node --test` contracts, then deepens the systems that already existed instead
+of bolting on disconnected features.
 
-## What changed in v2
+## What changed from v2
 
-- **Richer layered garden**: raised planters now have front faces, corner pegs, bevels,
-  wood grain, mounded soil, dew glints, frost caps and a gravel garden mat with flower
-  borders, trees and a fence. Trees and hedges frame the beds; the beds stay the hero.
-- **Continuous growth**: crops swell smoothly through the five painted stages with wind
-  sway and a small stage pulse, instead of snapping only between day ticks.
-- **Seasonal weather**: named forecasts and particles for every season — blossom petals,
-  summer motes and butterflies, autumn leaves, winter snow, and an autumn first-frost
-  mix of leaves and snow.
-- **Day-night light**: `lighting.js` drives dawn, golden afternoon, violet dusk,
-  starlight, a moon, a vignette and a warm lantern glow around the gardener.
-- **Juice**: water splash, soil puffs, harvest pop rings, sparkle bursts, coin arcs into
-  the purse, combo confetti, a floating combo meter, order-filled confetti and a full
-  villager-portrait celebration card.
-- **Seven crops** with distinct silhouettes and schedules: tomato, carrot, pumpkin,
-  flower, corn, berry, sunflower.
-- **Deeper loop**: tool upgrades (water, hoe, snip) with real capacities and bonuses,
-  seven villager orders with portraits, seasonal festival perks, harvest combo bonus
-  crops, a market goal tracker, a season report and an almanac/ledger.
-- **Strong title screen**: layered stage-diorama beds showing seed through ripe crops,
-  season medallions, feature chips, seed packets, basket, gardener and controls.
-- **Tutorial overlay** for the first run, plus the complete How to play panel.
+- **A tabbed Journal** (Calendar / Village / Market / Awards / Settings) opened by J or by
+  clicking any of the calendar, coins, order, ledger or gear panels. The v2 dead coin
+  button and passive panels now all lead somewhere.
+- **Soil and compost depth.** Beds carry a 0–3 fertility value. Tool 4 applies compost,
+  the shop sells bundles, fertile soil grows faster, lowers weed chance, and feeds the
+  quality roll. Harvesting depletes one fertility step.
+- **Crop quality tiers.** Common / Silver / Gold with ×1 / ×1.65 / ×2.5 market value.
+  Quality is rolled from fertility, loved season, combo size and snips level, and is shown
+  in harvest floaters, the market table and the basket.
+- **Market dynamics.** Every crop has a daily multiplier, trend and seven-day history; one
+  hot crop per day; festival days add +20% to all sales. The Market tab shows common,
+  silver and gold prices plus quality inventory.
+- **Villager hearts, gifts and quests.** Orders add hearts. Gifting a favourite crop adds
+  two hearts and raises future order rewards. A two-step village quest advances on
+  deliveries and pays a bonus and heart. The Village tab lists all seven villagers.
+- **Seasonal calendar and festival days.** The calendar shows all four seasons, seven days
+  each, weather, perks, current day and upcoming festivals. Day 4 of every season is a
+  festival with bunting, extra confetti, a bright event card and a +20% market boost.
+- **Twelve achievements.** Unlockable through ordinary play, queued as toasts and listed
+  with earned days in the Awards tab.
+- **A real day-summary screen.** Sleep no longer auto-advances a tiny card. The summary
+  reports day, season, earnings, harvests, orders, planting, watering, compost, gifts,
+  growth stage-ups, hot crop, quest progress, new achievements and tomorrow's weather.
+- **Save/load and settings.** Versioned localStorage save after each day and purchase;
+  manual save/load/reset; sound, reduced motion, hover hints and autosave toggles.
+- **More visual juice without sound:** quality sparkles, heart puffs, night fireflies,
+  festival bunting and lanterns, richer fertile-soil pips, a wider HUD and a redrawn
+  summary/journal.
+- **More guidance:** six-step first-run guide, full How to play panel, live panel hints
+  and a title screen that continues a saved garden.
 
 ## Files
 
-- `game/index.html` — the canvas and accessibility status line.
-- `game/src/main.js` — boot, input loop, screens, tutorial, shot staging.
-- `game/src/world.js` — beds, crops, water, weeds, economy, combo, orders, seasons,
-  reports, goal and celebrations.
-- `game/src/render.js` — garden, layered beds, plants, gardener, HUD, shop, overlays.
-- `game/src/lighting.js` — day phases, tint washes, shadow strength and light labels.
-- `game/src/growth.js` — continuous progress, sway and stage-pulse helpers.
-- `game/src/weather.js` — deterministic seasonal forecasts and particle fields.
-- `game/src/ui.js` — HUD geometry and hit testing.
-- `game/src/config.js`, `crops.js`, `seasons.js`, `random.js` — tuning and data.
-- `game/src/villagers.js`, `tools.js`, `events.js`, `tutorial.js` — villagers, upgrades,
-  festivals and the first-run guide.
-- `game/src/particles.js`, `audio.js`, `shots.js` — juice, sound and deterministic scenes.
-- `tools/shoot.mjs` — native Chromium capture for the four deterministic shots.
+- `game/index.html` — canvas and accessibility status line.
+- `game/src/main.js` — boot, input loop, journal/settings routing, save/load, shot staging.
+- `game/src/world.js` — beds, crops, water, weeds, fertility, quality, market, combo,
+  orders, hearts, gifts, quests, achievements, festivals, summaries, goal and celebrations.
+- `game/src/render.js` — garden, crops, HUD, shop, journal, tutorial, summary, festival,
+  fireflies, toasts, title and overlays.
+- `game/src/quality.js`, `market.js`, `quests.js`, `achievements.js`, `save.js` — new v3
+  systems.
+- `game/src/lighting.js`, `growth.js`, `weather.js`, `particles.js` — continuous light,
+  growth, weather and juice.
+- `game/src/ui.js` — HUD geometry, journal geometry, hit testing for every panel.
+- `game/src/config.js`, `crops.js`, `seasons.js`, `events.js`, `villagers.js`, `tools.js`,
+  `tutorial.js`, `random.js`, `audio.js`, `shots.js` — data, tuning and deterministic scenes.
+- `tools/shoot.mjs` — native Chromium capture for the four deterministic scenes.
 - `main.ts` — dossier hand-in entrypoint from the kit.
 - `screenshots/` — four fresh 1280 x 720 JPEGs.
-- `tests/game.test.mjs` — simulation, visual-system, layout and artifact checks.
+- `tests/game.test.mjs` — 31 simulation, system, layout and artifact tests.
 
 ## Screenshot verification
 
 All four screenshots are real canvas frames captured at **1280 x 720** by headless
-Chromium (viewed at device scale 1, `file://` page, no network), then checked:
+Chromium from the game's own files (device scale 1, no network), then saved as JPEG under
+the 256 KiB dossier cap.
 
-| Shot | Scene | Stage coverage | Coins | Basket | Gear |
-| --- | --- | --- | --- | --- | --- |
-| `1-title.jpg` | Title, day 3 | 0, 1, 2, 3, 4 in the stage diorama | 58 | seed packets + basket | watering can |
-| `2-spring.jpg` | Spring, day 3 | 0, 1, 2, 3, 4 | 246 | 3 tomato, 2 carrot, 2 flower, 1 corn, 2 berry, 1 sunflower | copper can, combo ×1.5 |
-| `3-summer-harvest.jpg` | Summer, day 10 | 0, 1, 2, 3, 4 | 264 | 5 tomato, 2 carrot, 1 flower, 2 pumpkin, 3 corn, 4 berry, 2 sunflower | golden snips, combo ×2.0 |
-| `4-autumn-winter.jpg` | Autumn, day 21 | 0, 1, 2, 3, 4 | 208 | 2 tomato, 3 carrot, 1 flower, 4 pumpkin, 2 corn, 2 berry, 2 sunflower | cloud can, frost & leaves |
+| Shot | Bytes | Scene |
+| --- | ---: | --- |
+| `1-board.jpg` | 220,410 | Spring board, day 3: mixed stages, compost pips, hearts, quest and festival countdown |
+| `2-midgame.jpg` | 231,862 | Summer mid-game: full garden, fertile soil, combo ×2.0, hot-crop market, gold/silver basket |
+| `3-festival.jpg` | 224,376 | Autumn Harvest Moon festival: bunting, confetti, festival card, frost weather, cloud can |
+| `4-summary.jpg` | 149,608 | Rich day-summary screen with earnings, growth, quest, hot crop and two achievements |
 
-Visual QA was done by opening each JPEG, measuring pixels in every HUD region, checking
-ink coverage and local busyness maps, auditing every rendered text run with canvas
-`measureText` for frame and panel overflow, and asserting that no HUD rectangle
-intersects another HUD rectangle or any bed. All cards are filled; no text run left the
-1280 x 720 frame.
+QA for the shots: every rendered text run was traced through a wrapped canvas `fillText`
+and checked against the 1280 x 720 frame (0 runs outside in every shot), plus the
+tutorial, help, shop, journal tabs and summary (0 outside). Region pixel/ink coverage and
+coarse ASCII renders were used to inspect composition. The runtime used for this session
+cannot attach image input directly, so the images were inspected through that programmatic
+trace/pixel pass rather than by eyeballing.
 
 ## Dossier
 
@@ -82,8 +96,14 @@ rm -rf out
 MAKEFUN_OUTPUT_DIR=out node main.ts
 ```
 
-Exit code **0**, zero refusals. The dossier is **1,203,913 bytes** (limit 1.5 MiB) with
-four screenshots, each under 256 KiB. Two runs write byte-identical dossiers.
+Exit code **0**, zero refusals. The dossier is **1,333,390 bytes** (limit 1.5 MiB),
+with 25 game files, four screenshots and 225,121 bytes of source outline. Two independent
+runs wrote byte-identical dossiers:
+
+`sha256 4644ab24072af2b219d90e543640417f1974cab120e37778cc0aa4b21be22263`
+
+The v2 `text_max_bytes` cap was raised from 160 KiB to 450 KiB for the larger v3 source,
+while the gate's 1.5 MiB dossier cap still has roughly 240 KiB of headroom.
 
 ## Tests
 
@@ -91,17 +111,23 @@ four screenshots, each under 256 KiB. Two runs write byte-identical dossiers.
 node --test tests/*.test.mjs
 ```
 
-Result: **20 tests, 20 pass, 0 fail**. Tests cover the garden grid, all growth stages,
-plant/water/harvest loop, selling and the market goal, shop purchases, shop hit testing,
-tool upgrades, harvest combos, villager orders and the celebration state, season reports,
-seasonal events, weather, day light, continuous growth, day-boundary cleanup, particle
-lifetimes, HUD/bed non-overlap, and the four screenshot artifacts (JPEG magic, 1280x720,
-size cap).
+Result: **31 tests, 31 pass, 0 fail**. Coverage includes the garden grid, every growth
+stage, planting/watering/harvesting, selling and the market goal, the shop and compost,
+tool upgrades, combos, quality tiers, the daily market and hot crop, villager orders,
+gifts and hearts, quests, achievements, festival days and their sales bonus, the day
+summary, journal/settings hit testing, save/load round-tripping, save serialization,
+weather, day light, continuous growth, day-boundary cleanup, particles, HUD/bed
+non-overlap, and the four screenshot artifacts (JPEG magic, 1280x720, size cap).
+
+A separate headless browser QA pass exercised title, all six tutorial steps, all five
+journal tabs, gift flows, market selling, shop compost/seed buying, bed till/plant/water/
+compost, sleep summary, save/load, and settings toggles with **zero page errors**. An
+80-day scripted simulation (6,400 garden actions, orders, gifts, festivals, quests and
+summaries) completed without exceptions and unlocked ten achievements.
 
 ## Notes
 
-The build environment has no `npm` executable on PATH, so tests are run directly with
-`node --test`. The headless browser is `/opt/meta-chromium/chrome`; because it requires
-the Hatch WebGL domain policy, `tools/shoot.mjs` launches it with the local policy file
-`hatch-webgl-all-origins-v1` and `--allow-file-access-from-files` so the ES modules load
-from `file://`. The final screenshots were captured from those exact files.
+The build environment has no `npm` executable on PATH, so tests run directly with
+`node --test`. Headless capture uses `/opt/meta-chromium/chrome` with the local Hatch
+WebGL policy file and `--allow-file-access-from-files` so ES modules load from `file://`.
+The final screenshots and dossier were produced from those exact files.
