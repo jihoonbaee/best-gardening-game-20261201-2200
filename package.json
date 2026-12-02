@@ -1,0 +1,12 @@
+{
+  "name": "sunfurrow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Sunfurrow, an offline cozy gardening game for the make.fun best-gardening-game bounty.",
+  "scripts": {
+    "serve": "node serve.ts",
+    "dossier": "MAKEFUN_OUTPUT_DIR=out node main.ts",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
