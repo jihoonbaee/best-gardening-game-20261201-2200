@@ -1,6 +1,7 @@
 export const TOOL_KEYS = ['water', 'hoe', 'harvest'];
+export const TOOL_ORDER = ['water', 'hoe', 'harvest', 'feed'];
 
-export const TOOL_LABELS = { water: 'Water', hoe: 'Hoe', harvest: 'Pick' };
+export const TOOL_LABELS = { water: 'Water', hoe: 'Hoe', harvest: 'Pick', feed: 'Compost' };
 
 export const TOOL_LEVELS = {
   water: [
