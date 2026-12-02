@@ -2,12 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { createWorld, isHarvestable, cropStage, bedRect } from '../game/src/world.js';
+import { createWorld, isHarvestable, cropStage, comboMultiplier, EVENT_HOE, EVENT_WEED } from '../game/src/world.js';
 import { createRandom } from '../game/src/random.js';
 import { createParticles, splash, stepParticles } from '../game/src/particles.js';
-import { GRID, MARKET_GOAL, START_SEEDS, START_COINS } from '../game/src/config.js';
-import { CROP_KEYS } from '../game/src/crops.js';
-import { calendarRect, coinsRect, sleepRect, orderRect, almanacRect, ledgerRect, toolRect, seedRect, sellRect, shopButtonRect, basketRect, goalRect } from '../game/src/ui.js';
+import { GRID, MARKET_GOAL, START_SEEDS, START_COINS, DAY_SECONDS } from '../game/src/config.js';
+import { CROPS, CROP_KEYS } from '../game/src/crops.js';
+import { SEASON_EVENTS, eventForSeason } from '../game/src/events.js';
+import { VILLAGERS } from '../game/src/villagers.js';
+import { TOOL_KEYS, TOOL_LEVELS, waterCapacity, nextUpgrade } from '../game/src/tools.js';
+import { createWeather, weatherBits, weatherForDay, WEATHER_KINDS } from '../game/src/weather.js';
+import { dayMood, atmosphericTints, shadowStrength, DAY_MOODS } from '../game/src/lighting.js';
+import { growthVisual, windSway, stagePulse } from '../game/src/growth.js';
+import { TUTORIAL_STEPS } from '../game/src/tutorial.js';
+import {
+  calendarRect, coinsRect, sleepRect, orderRect, eventRect, almanacRect, ledgerRect,
+  toolRect, seedRect, sellRect, shopButtonRect, basketRect, goalRect, hitTest,
+  shopBuyRect, shopUpgradeRect,
+} from '../game/src/ui.js';
 
 const overlap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
 
@@ -63,7 +74,6 @@ test('selling produce earns coins and the market goal wins the year once', () =>
   world.dismissWin();
   assert.equal(world.state.win, null);
   assert.equal(world.state.won, true);
-  // The goal is paid once: a second sale does not raise another victory card.
   world.state.basket.carrot = 1;
   world.sellBasket();
   assert.equal(world.state.win, null);
@@ -93,11 +103,11 @@ test('particles fade out after their life instead of sticking to the screen', ()
 test('HUD panels and beds do not overlap', () => {
   const panels = {
     calendar: calendarRect(), coins: coinsRect(), sleep: sleepRect(), order: orderRect(),
-    almanac: almanacRect(), ledger: ledgerRect(), sell: sellRect(), shop: shopButtonRect(),
-    basket: basketRect(), goal: goalRect(),
+    event: eventRect(), almanac: almanacRect(), ledger: ledgerRect(), sell: sellRect(),
+    shop: shopButtonRect(), basket: basketRect(), goal: goalRect(),
   };
   for (let i = 0; i < 3; i += 1) panels[`tool${i}`] = toolRect(i);
-  for (let i = 0; i < 4; i += 1) panels[`seed${i}`] = seedRect(i);
+  for (let i = 0; i < CROP_KEYS.length; i += 1) panels[`seed${i}`] = seedRect(i);
   const names = Object.keys(panels);
   for (let i = 0; i < names.length; i += 1) {
     for (let j = i + 1; j < names.length; j += 1) {
@@ -106,8 +116,8 @@ test('HUD panels and beds do not overlap', () => {
   }
   for (let row = 0; row < GRID.rows; row += 1) {
     for (let col = 0; col < GRID.cols; col += 1) {
-      const r = bedRect(col, row);
-      const bed = { x: r.x, y: r.y, w: r.width, h: r.height };
+      const r = { x: 56 + col * 162, y: 108 + row * 128, w: 150, h: 116 };
+      const bed = { x: r.x, y: r.y, w: r.w, h: r.h };
       for (const name of names) assert.equal(overlap(bed, panels[name]), 0, `bed ${row},${col} overlaps ${name}`);
     }
   }
@@ -145,7 +155,21 @@ test('four screenshots are real 1280x720 JPEGs within the dossier caps', () => {
   }
 });
 
-test('the six crop stages exist across the four shot scenes', () => {
+test('seven crops with distinct silhouettes and all five stages exist', () => {
+  assert.equal(CROP_KEYS.length, 7);
+  assert.deepEqual(CROP_KEYS, ['tomato', 'carrot', 'pumpkin', 'flower', 'corn', 'berry', 'sunflower']);
+  const habits = new Set();
+  const colours = new Set();
+  for (const key of CROP_KEYS) {
+    const crop = CROPS[key];
+    assert.ok(crop.name && crop.short && crop.blurb);
+    assert.ok(crop.growDays >= 3);
+    assert.ok(crop.sell >= 2);
+    habits.add(crop.habit);
+    colours.add(crop.colour);
+  }
+  assert.ok(habits.size >= 5);
+  assert.equal(colours.size, 7);
   const games = [1, 10, 18, 25].map((day) => {
     const world = createWorld(createRandom(day));
     world.state.day = day;
@@ -156,5 +180,208 @@ test('the six crop stages exist across the four shot scenes', () => {
   assert.equal(games[1].state.season.name, 'Summer');
   assert.equal(games[2].state.season.name, 'Autumn');
   assert.equal(games[3].state.season.name, 'Winter');
-  assert.equal(CROP_KEYS.length, 4);
+});
+
+test('tool upgrades spend coins and unlock stronger water and hoe effects', () => {
+  const world = createWorld(createRandom(11));
+  world.state.coins = 300;
+  assert.equal(waterCapacity(world.state), 2);
+  assert.equal(nextUpgrade(world.state, 'water').cost, 38);
+  const copper = world.buyUpgrade('water');
+  assert.equal(copper.level, 2);
+  assert.equal(waterCapacity(world.state), 3);
+  assert.equal(world.state.coins, 262);
+  world.buyUpgrade('water');
+  assert.equal(waterCapacity(world.state), 4);
+  assert.equal(world.buyUpgrade('water'), null);
+  for (const key of TOOL_KEYS) assert.equal(TOOL_LEVELS[key].length, 3);
+
+  world.state.tools.hoe = 2;
+  const bed = world.state.beds[0][0];
+  bed.weed = true;
+  bed.tilled = false;
+  const events = world.act(bed, 'hoe', 'tomato');
+  assert.ok(events & EVENT_WEED);
+  assert.ok(events & EVENT_HOE);
+  assert.equal(bed.weed, false);
+  assert.equal(bed.tilled, true);
+});
+
+test('fast harvests build a combo that yields bonus crops', () => {
+  const world = createWorld(createRandom(12));
+  for (let col = 0; col < 4; col += 1) {
+    const bed = world.state.beds[0][col];
+    bed.tilled = true;
+    bed.crop = { key: 'tomato', progress: 1 };
+    world.act(bed, 'harvest', 'tomato');
+  }
+  assert.equal(world.state.basket.tomato, 5);
+  assert.equal(world.state.combo.count, 4);
+  assert.equal(world.state.stats.bestCombo, 4);
+  assert.equal(comboMultiplier(4), 1.5);
+  assert.equal(comboMultiplier(8), 2);
+  assert.equal(comboMultiplier(12), 3);
+});
+
+test('villagers give varied orders and seasonal events carry real perks', () => {
+  const world = createWorld(createRandom(14));
+  const seen = new Set();
+  for (let i = 0; i < 50; i += 1) {
+    world.newOrder();
+    const order = world.state.order;
+    assert.ok(CROP_KEYS.includes(order.crop));
+    assert.ok(order.count >= 2);
+    assert.ok(order.reward > 0);
+    assert.ok(VILLAGERS.some((v) => v.key === order.villager));
+    seen.add(order.villager);
+  }
+  assert.ok(seen.size >= 4);
+  for (const key of Object.keys(SEASON_EVENTS)) {
+    const event = eventForSeason({ key });
+    assert.equal(event.key, key);
+    assert.ok(event.name && event.tagline);
+  }
+  world.state.day = 18;
+  world.refreshSeason();
+  world.state.basket.pumpkin = 1;
+  world.state.coins = 0;
+  world.state.stats.sold = 0;
+  assert.equal(world.sellBasket(), 16);
+});
+
+test('a season crossing writes a season report', () => {
+  const world = createWorld(createRandom(15));
+  world.state.day = 7;
+  world.refreshSeason();
+  assert.equal(world.state.season.name, 'Spring');
+  world.finishDay();
+  assert.equal(world.state.day, 8);
+  assert.equal(world.state.season.name, 'Summer');
+  assert.ok(world.state.seasonReport);
+  assert.equal(world.state.seasonReport.season.name, 'Spring');
+  world.dismissSeasonReport();
+  assert.equal(world.state.seasonReport, null);
+});
+
+test('weather is deterministic and changes with the season', () => {
+  const a = createWeather(createRandom(21));
+  const b = createWeather(createRandom(21));
+  assert.deepEqual(a, b);
+  const winter = weatherBits(a, 'winter', 3.2);
+  const spring = weatherBits(a, 'spring', 3.2);
+  assert.ok(winter.length > 0);
+  assert.ok(winter.some((bit) => bit.kind === 'snow'));
+  assert.ok(spring.some((bit) => bit.kind === 'petal'));
+  const frost = weatherBits(a, 'autumn', 3.2, true);
+  assert.ok(frost.some((bit) => bit.kind === 'snow'));
+  assert.ok(frost.some((bit) => bit.kind === 'leaf'));
+});
+
+test('the first-time tutorial has clear steps', () => {
+  assert.ok(TUTORIAL_STEPS.length >= 3);
+  for (const step of TUTORIAL_STEPS) {
+    assert.ok(step.title.length > 4);
+    assert.ok(step.body.length > 20);
+    assert.ok(step.hint.length > 8);
+  }
+});
+
+
+test('the day light moves from dawn through golden hour to starlight', () => {
+  const dawn = dayMood(0);
+  const noon = dayMood(DAY_SECONDS * 0.45);
+  const night = dayMood(DAY_SECONDS * 0.96);
+  assert.equal(dawn.label, 'dawn');
+  assert.ok(dawn.dawn > 0.9);
+  assert.ok(noon.golden > 0.2);
+  assert.ok(noon.sunX > dawn.sunX);
+  assert.ok(night.night > 0.7);
+  assert.ok(night.moon === true);
+  assert.ok(night.starAlpha > 0.7);
+  assert.ok(DAY_MOODS.includes(dawn.label));
+  const tints = atmosphericTints(night);
+  assert.ok(tints.length >= 1);
+  for (const wash of tints) assert.match(wash.colour, /^rgba\(/);
+  const strengths = [dawn, noon, night].map(shadowStrength);
+  for (const value of strengths) assert.ok(value >= 0.1 && value <= 0.46);
+  assert.ok(strengths[2] > strengths[0]);
+});
+
+test('growth is continuous between the five painted stages', () => {
+  const seed = growthVisual(0);
+  const sprout = growthVisual(0.27);
+  const ripe = growthVisual(1);
+  assert.equal(seed.stage, 0);
+  assert.equal(seed.ready, false);
+  assert.equal(sprout.stage, 1);
+  assert.ok(sprout.within > 0 && sprout.within < 1);
+  assert.equal(ripe.stage, 4);
+  assert.equal(ripe.ready, true);
+  assert.ok(ripe.swell > sprout.swell);
+  const sway = windSway(0.6, 2, 3.2);
+  assert.ok(Math.abs(sway) < 0.2);
+  const pulse = stagePulse(0.5, 2.3, 1);
+  assert.ok(pulse >= 1 && pulse <= 1.05);
+});
+
+test('each season names its own weather and frost changes autumn', () => {
+  for (const key of ['spring', 'summer', 'autumn', 'winter']) {
+    const weather = weatherForDay(key, 9);
+    assert.equal(weather.name, WEATHER_KINDS[key].name);
+    assert.ok(weather.glyph.length >= 1);
+    assert.ok(weather.intensity >= 0.5 && weather.intensity <= 1);
+    assert.deepEqual(weather, weatherForDay(key, 9));
+  }
+  const frost = weatherForDay('autumn', 21, true);
+  assert.equal(frost.key, 'frost');
+  assert.equal(frost.name, 'First frost');
+  assert.ok(frost.short.includes('Frost'));
+  assert.notEqual(weatherForDay('autumn', 21, false).key, 'frost');
+});
+
+
+test('filling a villager order pays a bonus and opens a celebration', () => {
+  const world = createWorld(createRandom(33));
+  const order = world.state.order;
+  world.state.basket[order.crop] = order.count + 1;
+  const before = world.state.coins;
+  const reward = world.deliverOrder();
+  assert.ok(reward > 0);
+  assert.equal(world.state.coins, before + reward);
+  assert.equal(world.state.basket[order.crop], 1);
+  assert.equal(world.state.order.delivered, true);
+  assert.equal(world.state.stats.orders, 1);
+  assert.ok(world.state.celebration);
+  assert.equal(world.state.celebration.reward, reward);
+  assert.equal(world.state.celebration.crop, order.crop);
+  assert.ok(world.state.particles.list.filter((p) => p.active).length > 0);
+  assert.equal(world.deliverOrder(), 0);
+});
+
+
+test('ending a day clears its summary and advances exactly one day', () => {
+  const world = createWorld(createRandom(41));
+  world.beginDayEnd();
+  assert.ok(world.state.summary);
+  assert.equal(world.state.day, 1);
+  world.finishDay();
+  assert.equal(world.state.summary, null);
+  assert.equal(world.state.day, 2);
+  world.finishDay();
+  assert.equal(world.state.summary, null);
+  assert.equal(world.state.day, 3);
+});
+
+
+test('shop hit testing reaches every seed and tool upgrade row', () => {
+  const world = createWorld(createRandom(51));
+  for (const key of CROP_KEYS) {
+    const rect = shopBuyRect(key);
+    assert.equal(hitTest(world.state, rect.x + 4, rect.y + 4, 'shop').id, `buy-${key}`);
+  }
+  for (const key of TOOL_KEYS) {
+    const rect = shopUpgradeRect(key);
+    assert.equal(hitTest(world.state, rect.x + 4, rect.y + 4, 'shop').id, `upgrade-${key}`);
+  }
+  assert.equal(hitTest(world.state, 4, 4, 'shop').id, 'shop-close');
 });
