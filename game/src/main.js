@@ -1,10 +1,4 @@
-// Boot and the one loop. The loop reads input every frame, the world advances in fixed steps, and
-// the renderer paints what is there. The game moves between four screens — title, play, the seed
-// shop and the how-to — and the day ends cleanly behind a summary before the next morning dawns.
-//
-// ?seed=N fixes the weeds and the villager's orders. ?shot=cover|harvest|title|autumn stages that
-// scene instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { STEP, DAY_SECONDS, SUMMARY_SECONDS } from './config.js';
+import { STEP, DAY_SECONDS } from './config.js';
 import { createRandom } from './random.js';
 import { createWorld } from './world.js';
 import { createInput, ACTION_CONFIRM, ACTION_PAUSE, ACTION_SLEEP, ACTION_HELP, ACTION_SHOP } from './input.js';
@@ -12,9 +6,13 @@ import { createRenderer, SCREEN_PLAY, SCREEN_SHOP, SCREEN_HELP, SCREEN_TITLE } f
 import { hitTest } from './ui.js';
 import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
+import { TUTORIAL_STEPS } from './tutorial.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
 const MAX_FRAME = 0.25;
+
+window.addEventListener('error', (event) => {
+  window.__err = String(event.message || event.error || 'error');
+});
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
@@ -38,7 +36,7 @@ function runShot() {
   function paint() {
     renderer.draw(world.state, screen, null, { x: 0, y: 0 });
     painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
+    if (painted < 3) requestAnimationFrame(paint);
     else window.__shotReady = true;
   }
   requestAnimationFrame(paint);
@@ -52,8 +50,21 @@ function startGame() {
   freshWorld();
   audio.dawn();
   world.state.banner = { text: `Day 1 — ${world.state.season.name}`, time: 2.2 };
-  announce('Sunfurrow. Water the beds, plant the seeds, grow the garden.');
+  world.state.tutorial = { step: 0, active: true };
+  announce('Sunfurrow. A short garden guide is open; press Enter or click to continue.');
   return SCREEN_PLAY;
+}
+
+function advanceTutorial() {
+  const tutorial = world.state.tutorial;
+  if (!tutorial || !tutorial.active) return;
+  tutorial.step += 1;
+  if (tutorial.step >= TUTORIAL_STEPS.length) {
+    tutorial.active = false;
+    announce('Water the beds, plant the seeds, and grow a little paradise.');
+  } else {
+    announce(`Guide step ${tutorial.step + 1} of ${TUTORIAL_STEPS.length}.`);
+  }
 }
 
 function runGame() {
@@ -76,9 +87,23 @@ function runGame() {
   function handleAction(target) {
     const id = target && target.id;
     if (screen === SCREEN_TITLE) {
-      if (id === 'start') {
-        screen = startGame();
-      }
+      if (id === 'start') screen = startGame();
+      return;
+    }
+
+    if (world.state.tutorial && world.state.tutorial.active) {
+      advanceTutorial();
+      return;
+    }
+
+    if (world.state.seasonReport) {
+      world.dismissSeasonReport();
+      announce('A new season begins. The almanac has fresh favourites.');
+      return;
+    }
+
+    if (world.state.celebration) {
+      world.state.celebration = null;
       return;
     }
 
@@ -104,6 +129,15 @@ function runGame() {
         } else {
           announce('Not enough coins for that seed.');
         }
+      } else if (id && id.startsWith('upgrade-')) {
+        const key = id.slice(8);
+        const bought = world.buyUpgrade(key);
+        if (bought) {
+          audio.chime();
+          announce(`Upgraded to ${bought.name}.`);
+        } else {
+          announce('That upgrade is not available yet.');
+        }
       } else if (id === 'expand') {
         const bought = world.buyExpansion();
         if (bought) {
@@ -116,9 +150,7 @@ function runGame() {
       return;
     }
 
-    // On the play screen.
     if (world.state.summary) {
-      // The summary is up; a click ends the wait.
       endSummary();
       return;
     }
@@ -176,11 +208,15 @@ function runGame() {
       if (screen === SCREEN_TITLE) {
         screen = startGame();
         audio.unlock();
-      } else if (screen === SCREEN_HELP || screen === SCREEN_SHOP) {
-        screen = SCREEN_PLAY;
+      } else if (world.state.tutorial && world.state.tutorial.active) {
+        advanceTutorial();
+      } else if (world.state.seasonReport) {
+        world.dismissSeasonReport();
       } else if (world.state.win) {
         world.dismissWin();
         announce('The garden keeps growing. Keep gardening!');
+      } else if (screen === SCREEN_HELP || screen === SCREEN_SHOP) {
+        screen = SCREEN_PLAY;
       } else if (world.state.summary) {
         endSummary();
       }
@@ -189,7 +225,7 @@ function runGame() {
       if (screen === SCREEN_HELP || screen === SCREEN_SHOP) screen = SCREEN_PLAY;
     }
     if (actions & ACTION_SLEEP) {
-      if (screen === SCREEN_PLAY && !world.state.summary && !world.state.win) startDay();
+      if (screen === SCREEN_PLAY && !world.state.summary && !world.state.win && !(world.state.tutorial && world.state.tutorial.active) && !world.state.seasonReport) startDay();
     }
     if (actions & ACTION_HELP) {
       if (screen === SCREEN_HELP) screen = SCREEN_PLAY;
@@ -200,7 +236,7 @@ function runGame() {
       else if (screen === SCREEN_PLAY) screen = SCREEN_SHOP;
     }
     const tool = input.takeTool();
-    if (tool) {
+    if (tool && !(world.state.tutorial && world.state.tutorial.active)) {
       world.state.player.tool = tool;
       announce(`Tool: ${tool}.`);
     }
@@ -213,7 +249,6 @@ function runGame() {
 
     handleActions();
 
-    // Clicks are answered once per frame.
     const clicks = input.takeClicks();
     for (const click of clicks) {
       audio.unlock();
@@ -230,10 +265,10 @@ function runGame() {
       return;
     }
 
-    // Advance the world at a fixed step while playing.
+    const paused = (world.state.tutorial && world.state.tutorial.active) || world.state.seasonReport || world.state.win;
     accumulator += dt;
     const dir = input.direction();
-    while (accumulator >= STEP && !world.state.summary && !world.state.win) {
+    while (accumulator >= STEP && !world.state.summary && !paused) {
       world.step(STEP, dir.x, dir.y);
       accumulator -= STEP;
     }
@@ -243,19 +278,17 @@ function runGame() {
       if (world.state.summary.time <= 0) endSummary();
     }
 
-    // The day ends on its own after DAY_SECONDS of play.
-    if (world.state.clock >= DAY_SECONDS && !world.state.summary && !world.state.win) {
+    if (world.state.clock >= DAY_SECONDS && !world.state.summary && !paused) {
       world.beginDayEnd();
     }
 
-    // Hover for the cursor.
     hover = screen === SCREEN_PLAY || screen === SCREEN_SHOP ? hitTest(world.state, input.mouse().x, input.mouse().y, screen) : null;
 
     renderer.draw(world.state, screen, hover, input.mouse());
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY && !world.state.summary && !world.state.win) {
+    if (document.hidden && screen === SCREEN_PLAY && !world.state.summary && !world.state.win && !world.state.seasonReport) {
       world.state.clock = DAY_SECONDS;
     }
   });

@@ -1,13 +1,18 @@
-// The heart of the game: the garden itself. It owns the beds, the crops growing in them, the water
-// that soaks the soil, the weeds that sneak in overnight, the player's gardener, and the day-night
-// cycle that turns the calendar. Everything here is pure simulation: no drawing, no input — the
-// loop feeds it time and a click, and it answers with events and particles.
-import { GRID, BED, GAP, GARDEN, PLAYER, START_COINS, START_UNLOCKED_ROWS, WATER_CAPACITY, EXPANSIONS, DAY_SECONDS, MARKET_GOAL } from './config.js';
+import {
+  GRID, BED, GAP, GARDEN, PLAYER, START_COINS, START_UNLOCKED_ROWS, EXPANSIONS,
+  DAY_SECONDS, MARKET_GOAL, HUD_COIN_TARGET, COMBO_WINDOW, COMBO_STEP, COMBO_CAP,
+} from './config.js';
 import { CROPS, seasonGrowth, freshSeedBag, STAGES } from './crops.js';
-import { seasonForDay, seasonLoves } from './seasons.js';
-import { createParticles, stepParticles, splash, puff, sparkle, coins, plantPuff } from './particles.js';
+import { seasonForDay, seasonLoves, DAYS_PER_SEASON } from './seasons.js';
+import { eventForSeason, eventPriceBonus } from './events.js';
+import { makeVillagerOrder } from './villagers.js';
+import { waterCapacity, hoeClearsWeeds, hoeRichSoil, harvestBonusChance, upgradeTool } from './tools.js';
+import { createWeather } from './weather.js';
+import {
+  createParticles, stepParticles, splash, puff, sparkle, coinFly, harvestPop,
+  plantPuff, confetti, floatText,
+} from './particles.js';
 
-/** The action outcomes a single click can produce, OR-ed together for audio and the HUD. */
 export const EVENT_NONE = 0;
 export const EVENT_PLANT = 1;
 export const EVENT_WATER = 2;
@@ -15,8 +20,8 @@ export const EVENT_HARVEST = 4;
 export const EVENT_HOE = 8;
 export const EVENT_WEED = 16;
 export const EVENT_DENIED = 32;
+export const EVENT_UPGRADE = 64;
 
-// ---- Grid geometry, shared with the renderer so beds sit exactly where they are clicked. ----
 export function bedRect(col, row) {
   return {
     x: GARDEN.x + col * (BED.width + GAP.x),
@@ -33,7 +38,6 @@ export function gardenSize() {
   };
 }
 
-/** The pixel rect the gardener may walk in: the lanes around the beds, plus a little edge. */
 export function walkBounds() {
   const size = gardenSize();
   return {
@@ -56,7 +60,6 @@ function makeBeds() {
   return beds;
 }
 
-/** What a freshly planted crop starts as: a seed at the very beginning of its life. */
 function plantBed(bed, key) {
   bed.crop = { key, progress: 0 };
 }
@@ -68,80 +71,90 @@ export function cropStage(bed) {
   return Math.floor(progress * (STAGES.length - 1));
 }
 
-/** The stage's name for the HUD and the drawings. */
 export function stageName(bed) {
   const index = cropStage(bed);
   return index < 0 ? '' : STAGES[index];
 }
 
-/** A bed is ready to harvest when its crop has reached the harvestable stage. */
 export function isHarvestable(bed) {
   return !!bed.crop && bed.crop.progress >= 1;
 }
 
+export function comboMultiplier(count) {
+  if (count >= COMBO_STEP * COMBO_CAP) return COMBO_CAP;
+  return 1 + Math.max(0, Math.floor(count / COMBO_STEP)) * 0.5;
+}
+
+function comboYield(count) {
+  if (count >= COMBO_STEP * 2) return 3;
+  if (count >= COMBO_STEP) return 2;
+  return 1;
+}
+
 export function createWorld(random) {
+  const rand = random ?? Math.random;
+  const start = seasonForDay(1);
   const state = {
     day: 1,
-    season: seasonForDay(1).season,
-    seasonIndex: 0,
-    inSeason: 1,
+    season: start.season,
+    seasonIndex: start.index,
+    inSeason: start.inSeason,
+    event: eventForSeason(start.season),
     coins: START_COINS,
     unlockedRows: START_UNLOCKED_ROWS,
     beds: makeBeds(),
-    basket: { tomato: 0, carrot: 0, pumpkin: 0, flower: 0 },
+    basket: { tomato: 0, carrot: 0, pumpkin: 0, flower: 0, corn: 0, berry: 0, sunflower: 0 },
     seeds: freshSeedBag(),
+    tools: { water: 1, hoe: 1, harvest: 1 },
     order: null,
     player: { x: PLAYER.start.x, y: PLAYER.start.y, tool: 'water', seed: 'tomato', swing: 0, facing: 1 },
-    particles: createParticles(),
+    particles: createParticles(rand),
+    weather: createWeather(rand),
     clock: 0,
     banner: null,
     summary: null,
+    celebration: null,
+    seasonReport: null,
+    seasonSnapshot: { sold: 0, harvested: 0, orders: 0, bestCombo: 0 },
     time: 0,
-    stats: { harvested: 0, watered: 0, planted: 0, sold: 0, orders: 0 },
+    combo: { count: 0, timer: 0, best: 0 },
+    lastHarvest: null,
+    stats: { harvested: 0, watered: 0, planted: 0, sold: 0, orders: 0, bestCombo: 0 },
     won: false,
     win: null,
+    tutorial: null,
+    frost: false,
   };
   newOrder();
-  const world = { state, random };
+  const world = { state, random: rand };
 
-  /** Update the season shown on the calendar from the current day. */
   function refreshSeason() {
     const info = seasonForDay(state.day);
     state.season = info.season;
     state.seasonIndex = info.index;
     state.inSeason = info.inSeason;
+    state.event = eventForSeason(info.season);
   }
 
-  /** Roll a fresh villager order for the morning, unless one is still waiting. */
   function newOrder() {
-    const keys = ['tomato', 'carrot', 'pumpkin', 'flower'];
-    const key = keys[Math.floor(random() * keys.length)];
-    const crop = CROPS[key];
-    const count = 2 + Math.floor(random() * 2);
-    const loved = seasonLoves(crop, state.season) ? 1.5 : 1;
-    const reward = Math.max(1, Math.round(count * crop.sell * 1.6 * loved));
-    state.order = { crop: key, count, reward, delivered: false };
+    state.order = makeVillagerOrder(rand, state.season, state.day, state.event);
   }
 
-  /** Clear the waiting order and pay out a fresh one for a new day. */
   function rollOrder() {
-    if (!state.order) newOrder();
+    if (!state.order || state.order.delivered) newOrder();
   }
 
   function spawnWeeds() {
     for (let row = 0; row < GRID.rows; row += 1) {
       for (let col = 0; col < GRID.cols; col += 1) {
         const bed = state.beds[row][col];
-        if (!bed.tilled) continue;
-        if (bed.weed) continue;
-        const lonely = bed.crop === null;
-        const chance = lonely ? 0.16 : 0.08;
-        if (random() < chance) bed.weed = true;
+        if (!bed.tilled || bed.weed) continue;
+        const chance = bed.crop === null ? 0.16 : 0.08;
+        if (rand() < chance) bed.weed = true;
       }
     }
   }
 
-  /** Advance the gardener's little walk, keeping him inside the lanes. */
   function stepPlayer(dt, dx, dy) {
     const p = state.player;
     const bounds = walkBounds();
@@ -152,28 +165,26 @@ export function createWorld(random) {
     if (p.swing > 0) p.swing = Math.max(0, p.swing - dt);
   }
 
-  /** The current season's wheel on the calendar: which season the garden is in. */
   function step(dt, dx, dy) {
     state.time += dt;
     stepParticles(state.particles, dt);
     stepPlayer(dt, dx, dy);
     if (state.banner) state.banner.time -= dt;
     if (state.summary) state.summary.time -= dt;
-    state.clock += dt;
-    if (state.clock >= DAY_SECONDS && !state.summary) {
-      beginDayEnd();
+    if (state.celebration) {
+      state.celebration.time -= dt;
+      if (state.celebration.time <= 0) state.celebration = null;
     }
+    if (state.combo.timer > 0) {
+      state.combo.timer = Math.max(0, state.combo.timer - dt);
+      if (state.combo.timer === 0) state.combo.count = 0;
+    }
+    state.clock += dt;
+    if (state.clock >= DAY_SECONDS && !state.summary && !state.seasonReport) beginDayEnd();
   }
 
-  /** The day finishes on its own (or by the Sleep button): the summary plays, then the night falls. */
   function beginDayEnd() {
-    const summary = {
-      text: `Day ${state.day} done`,
-      coins: 0,
-      crops: 0,
-      time: 3.2,
-    };
-    // Crops that reached a new stage tonight are counted for the summary.
+    const summary = { text: `Day ${state.day} done`, crops: 0, grew: [], coins: 0, time: 3.2 };
     for (let row = 0; row < GRID.rows; row += 1) {
       for (let col = 0; col < GRID.cols; col += 1) {
         const bed = state.beds[row][col];
@@ -181,7 +192,16 @@ export function createWorld(random) {
           const before = cropStage(bed);
           const crop = CROPS[bed.crop.key];
           bed.crop.progress = Math.min(1, bed.crop.progress + (1 / crop.growDays) * seasonGrowth(crop, state.season));
-          if (cropStage(bed) > before) summary.crops += 1;
+          const after = cropStage(bed);
+          if (after > before) {
+            summary.crops += 1;
+            summary.grew.push({ key: bed.crop.key, stage: after });
+            const r = bedRect(col, row);
+            sparkle(state.particles, r.x + r.width / 2, r.y + r.height / 2 - 10, after === 4 ? 9 : 5);
+            if (after === 4) {
+              confetti(state.particles, r.x + r.width / 2, r.y + 35, 8);
+            }
+          }
         }
         if (bed.wet > 0) bed.wet -= 1;
       }
@@ -189,8 +209,10 @@ export function createWorld(random) {
     state.summary = summary;
   }
 
-  /** When the summary has played, the night falls and the new day begins. */
   function finishDay() {
+    const oldSeason = state.season;
+    const oldIndex = state.seasonIndex;
+    state.summary = null;
     spawnWeeds();
     state.day += 1;
     refreshSeason();
@@ -198,14 +220,31 @@ export function createWorld(random) {
     rollOrder();
     state.clock = 0;
     state.banner = { text: `Day ${state.day} — ${state.season.name}`, time: 2.2 };
+    state.combo = { count: 0, timer: 0, best: state.combo.best };
+    if (state.seasonIndex !== oldIndex) {
+      const snap = state.seasonSnapshot;
+      state.seasonReport = {
+        season: oldSeason,
+        days: DAYS_PER_SEASON,
+        earned: state.stats.sold - snap.sold,
+        harvested: state.stats.harvested - snap.harvested,
+        orders: state.stats.orders - snap.orders,
+        bestCombo: state.combo.best,
+        totalSold: state.stats.sold,
+      };
+      state.seasonSnapshot = {
+        sold: state.stats.sold,
+        harvested: state.stats.harvested,
+        orders: state.stats.orders,
+        bestCombo: 0,
+      };
+    }
   }
 
-  /** True when the row of beds is still locked behind an expansion. */
   function rowLocked(row) {
     return row + 1 > state.unlockedRows;
   }
 
-  /** Buy an expansion if the coins are there; returns the cost or null. */
   function buyExpansion() {
     const next = EXPANSIONS.find((e) => e.row > state.unlockedRows);
     if (!next || state.coins < next.cost) return null;
@@ -214,33 +253,41 @@ export function createWorld(random) {
     return next;
   }
 
-  /** Buy one packet of seed; returns the crop or null when it cannot be afforded. */
   function buySeed(key) {
     const crop = CROPS[key];
-    if (state.coins < crop.seedCost) return null;
+    if (!crop || state.coins < crop.seedCost) return null;
     state.coins -= crop.seedCost;
     state.seeds[key] += 1;
     return crop;
   }
 
-  /** Celebrate the first time the market goal is reached, and pause for the victory card. */
+  function buyUpgrade(key) {
+    const bought = upgradeTool(state, key);
+    if (bought) {
+      state.stats.planted += 0;
+      const p = state.player;
+      sparkle(state.particles, p.x, p.y - 20, 14);
+    }
+    return bought;
+  }
+
   function checkGoal() {
     if (state.won || state.stats.sold < MARKET_GOAL) return;
     state.won = true;
     state.win = { sold: state.stats.sold, coins: state.coins };
     const p = state.player;
-    coins(state.particles, p.x, p.y - 40, 12);
+    coinFly(state.particles, p.x, p.y - 40, 12, HUD_COIN_TARGET.x, HUD_COIN_TARGET.y);
     sparkle(state.particles, p.x, p.y - 20, 18);
+    confetti(state.particles, 640, 240, 46);
   }
 
-  /** Sell every harvested item at the season's price; returns the coins earned. */
   function sellBasket() {
     let earned = 0;
     for (const key of Object.keys(state.basket)) {
       const count = state.basket[key];
       if (count <= 0) continue;
       const crop = CROPS[key];
-      const price = Math.round(crop.sell * (seasonLoves(crop, state.season) ? 1.5 : 1));
+      const price = Math.round(crop.sell * (seasonLoves(crop, state.season) ? 1.5 : 1)) + eventPriceBonus(state.event, key);
       earned += count * price;
       state.basket[key] = 0;
     }
@@ -248,13 +295,13 @@ export function createWorld(random) {
       state.coins += earned;
       state.stats.sold += earned;
       const p = state.player;
-      coins(state.particles, p.x, p.y - 30, Math.min(10, 1 + Math.floor(earned / 6)));
+      coinFly(state.particles, p.x, p.y - 30, Math.min(10, 1 + Math.floor(earned / 6)), HUD_COIN_TARGET.x, HUD_COIN_TARGET.y);
+      floatText(state.particles, p.x, p.y - 54, `+${earned}¢`, '#ffe08a');
       checkGoal();
     }
     return earned;
   }
 
-  /** Deliver the villager's order from the basket; returns the reward or 0. */
   function deliverOrder() {
     const order = state.order;
     if (!order || order.delivered) return 0;
@@ -265,41 +312,75 @@ export function createWorld(random) {
     state.stats.sold += order.reward;
     state.stats.orders += 1;
     const p = state.player;
-    coins(state.particles, p.x, p.y - 30, 6);
+    coinFly(state.particles, p.x, p.y - 30, 8, HUD_COIN_TARGET.x, HUD_COIN_TARGET.y);
+    confetti(state.particles, 640, 180, 34);
+    state.celebration = {
+      time: 3.4,
+      duration: 3.4,
+      title: 'Order filled!',
+      villager: order.villager,
+      reward: order.reward,
+      crop: order.crop,
+      count: order.count,
+    };
     checkGoal();
     return order.reward;
   }
 
-  /** Work one bed with the chosen tool; returns an EVENT_* bit mask for audio and HUD. */
   function act(bed, tool, seed) {
     if (!bed) return EVENT_NONE;
     let events = EVENT_NONE;
     const rect = bedRectAt(bed);
 
     if (tool === 'water') {
-      if (bed.wet >= WATER_CAPACITY) events |= EVENT_DENIED;
+      const cap = waterCapacity(state);
+      if (bed.wet >= cap) events |= EVENT_DENIED;
       else {
-        bed.wet = WATER_CAPACITY;
-        splash(state.particles, rect.cx, rect.cy, 18);
+        bed.wet = cap;
+        splash(state.particles, rect.cx, rect.cy, 20);
         state.stats.watered += 1;
         events |= EVENT_WATER;
       }
     } else if (tool === 'harvest' && isHarvestable(bed)) {
-      // A ripe crop comes up even if a weed crept in beside it.
       if (bed.weed) bed.weed = false;
       const crop = CROPS[bed.crop.key];
-      state.basket[crop.key] += 1;
-      state.stats.harvested += 1;
-      sparkle(state.particles, rect.cx, rect.cy, 10);
+      if (state.combo.timer > 0) state.combo.count += 1;
+      else state.combo.count = 1;
+      state.combo.timer = COMBO_WINDOW;
+      state.combo.best = Math.max(state.combo.best, state.combo.count);
+      state.stats.bestCombo = Math.max(state.stats.bestCombo, state.combo.count);
+      if (state.combo.count > 1 && state.combo.count % COMBO_STEP === 0) {
+        confetti(state.particles, rect.cx, rect.cy - 20, 18);
+        floatText(state.particles, rect.cx, rect.cy - 46, `COMBO ×${comboMultiplier(state.combo.count).toFixed(1)}`, '#ffe08a');
+      }
+      const bonus = rand() < harvestBonusChance(state) ? 1 : 0;
+      const amount = comboYield(state.combo.count) + bonus;
+      state.basket[crop.key] += amount;
+      state.stats.harvested += amount;
+      harvestPop(state.particles, rect.cx, rect.cy - 16, amount);
+      coinFly(state.particles, rect.cx, rect.cy, Math.min(5, amount + 1), HUD_COIN_TARGET.x, HUD_COIN_TARGET.y);
+      state.lastHarvest = {
+        key: crop.key,
+        amount,
+        combo: state.combo.count,
+        multiplier: comboMultiplier(state.combo.count),
+        at: state.time,
+      };
       bed.crop = null;
       events |= EVENT_HARVEST;
     } else if (bed.weed) {
       bed.weed = false;
-      puff(state.particles, rect.cx, rect.cy, '#7fb069');
+      stirWeeds(state, rect);
       events |= EVENT_WEED;
+      if (tool === 'hoe' && hoeClearsWeeds(state)) {
+        if (!bed.tilled) bed.tilled = true;
+        if (hoeRichSoil(state)) bed.wet = Math.max(bed.wet, 1);
+        events |= EVENT_HOE;
+      }
     } else if (tool === 'hoe') {
       if (!bed.tilled) {
         bed.tilled = true;
+        if (hoeRichSoil(state)) bed.wet = Math.max(bed.wet, 1);
         plantPuff(state.particles, rect.cx, rect.cy);
         events |= EVENT_HOE;
       } else {
@@ -322,8 +403,11 @@ export function createWorld(random) {
     return events;
   }
 
+  function stirWeeds(state, rect) {
+    puff(state.particles, rect.cx, rect.cy, '#7fb069');
+  }
+
   function bedRectAt(bed) {
-    // The beds are stored as rows of columns; walk the grid to find this bed's rect.
     for (let row = 0; row < GRID.rows; row += 1) {
       for (let col = 0; col < GRID.cols; col += 1) {
         if (state.beds[row][col] === bed) {
@@ -335,11 +419,10 @@ export function createWorld(random) {
     return { cx: 0, cy: 0 };
   }
 
-  /** Which bed (if any) is under a point in canvas space. */
   function bedAt(x, y) {
     for (let row = 0; row < GRID.rows; row += 1) {
+      if (rowLocked(row)) continue;
       for (let col = 0; col < GRID.cols; col += 1) {
-        if (rowLocked(row)) continue;
         const r = bedRect(col, row);
         if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) {
           return { bed: state.beds[row][col], row, col, rect: r };
@@ -349,14 +432,13 @@ export function createWorld(random) {
     return null;
   }
 
-  /** A little "swing" of the hand when a tool is used, for feel. */
   function swing() {
     state.player.swing = 0.22;
   }
 
   return {
     state,
-    random,
+    random: rand,
     step,
     bedAt,
     act,
@@ -364,6 +446,7 @@ export function createWorld(random) {
     deliverOrder,
     buySeed,
     buyExpansion,
+    buyUpgrade,
     rowLocked,
     swing,
     beginDayEnd,
@@ -374,6 +457,9 @@ export function createWorld(random) {
     checkGoal,
     dismissWin() {
       state.win = null;
+    },
+    dismissSeasonReport() {
+      state.seasonReport = null;
     },
   };
 }

@@ -73,7 +73,6 @@ export function createInput(canvas) {
   canvas.addEventListener('pointerdown', (event) => {
     mouse = toCanvas(event);
     clicks.push({ x: mouse.x, y: mouse.y });
-    actions |= ACTION_CONFIRM;
   });
 
   return {
