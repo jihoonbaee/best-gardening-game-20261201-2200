@@ -2,6 +2,19 @@
 // lasts, and the calendar arithmetic that turns a day number into a season and a day within it.
 
 export const DAYS_PER_SEASON = 7;
+export const FESTIVAL_DAY = 4;
+
+/** True on the little festival mid-way through every season. */
+export function isFestivalDay(day) {
+  return ((day - 1) % DAYS_PER_SEASON) + 1 === FESTIVAL_DAY;
+}
+
+/** The next festival day at or after `day`. */
+export function nextFestivalDay(day) {
+  const inSeason = ((day - 1) % DAYS_PER_SEASON) + 1;
+  if (inSeason <= FESTIVAL_DAY) return day + (FESTIVAL_DAY - inSeason);
+  return day + (DAYS_PER_SEASON - inSeason) + FESTIVAL_DAY;
+}
 
 export const SEASONS = [
   {

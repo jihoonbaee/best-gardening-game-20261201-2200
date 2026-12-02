@@ -1,17 +1,24 @@
 import { FIELD, FONT, GRID, BED, GAP, GARDEN, MARKET_GOAL, DAY_SECONDS, COMBO_WINDOW } from './config.js';
 import { CROPS, CROP_KEYS } from './crops.js';
-import { SEASONS, seasonForDay, yearDay, seasonLoves, DAYS_PER_SEASON } from './seasons.js';
+import { SEASONS, seasonForDay, yearDay, seasonLoves, DAYS_PER_SEASON, FESTIVAL_DAY, isFestivalDay, nextFestivalDay } from './seasons.js';
 import { isHarvestable, cropStage, stageName, comboMultiplier } from './world.js';
 import {
   TOOLS, calendarRect, coinsRect, sleepRect, orderRect, eventRect, almanacRect, ledgerRect,
   toolRect, seedRect, sellRect, shopButtonRect, basketRect, goalRect, shopModalRect,
-  shopBuyRect, shopUpgradeRect, shopExpandRect, tutorialRect, celebrationRect, seasonReportRect,
+  shopBuyRect, shopUpgradeRect, shopExpandRect, shopCompostRect, tutorialRect, celebrationRect, seasonReportRect,
+  summaryRect, journalRect, journalTabRect, journalCloseRect, journalContentRect, journalCardRect,
+  journalGiftRect, marketSellRect, settingsRowRect, settingsActionRect, orderGiftRect, orderDeliverRect,
+  settingsRect,
 } from './ui.js';
 import { weatherBits, weatherForDay } from './weather.js';
-import { TOOL_KEYS, TOOL_LEVELS, toolLevel, toolInfo, nextUpgrade } from './tools.js';
-import { villagerByKey } from './villagers.js';
+import { TOOL_KEYS, TOOL_ORDER, TOOL_LEVELS, TOOL_LABELS, toolLevel, toolInfo, nextUpgrade } from './tools.js';
+import { VILLAGERS, villagerByKey, heartLevel, villagerFavorite } from './villagers.js';
 import { TUTORIAL_STEPS } from './tutorial.js';
-import { eventForSeason } from './events.js';
+import { eventForSeason, eventPriceBonus } from './events.js';
+import { ACHIEVEMENTS, achievementCount } from './achievements.js';
+import { QUALITIES, qualityByIndex } from './quality.js';
+import { marketEntry, marketTrend, cropMarketPrice } from './market.js';
+import { questStep, questProgress } from './quests.js';
 import { dayMood, atmosphericTints, shadowStrength, lightLabel } from './lighting.js';
 import { growthVisual, windSway, stagePulse } from './growth.js';
 
@@ -19,6 +26,7 @@ export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_SHOP = 'shop';
 export const SCREEN_HELP = 'help';
+export const SCREEN_JOURNAL = 'journal';
 export const SCREEN_SUMMARY = 'summary';
 
 const TOP_H = 100;
@@ -129,6 +137,42 @@ export function createRenderer(canvas) {
     }
     context.closePath();
     context.fill();
+  }
+
+  function heart(x, y, size, colour) {
+    context.fillStyle = colour;
+    context.beginPath();
+    context.moveTo(x, y + size * 0.72);
+    context.bezierCurveTo(x - size * 1.25, y - size * 0.12, x - size * 0.55, y - size * 1.02, x, y - size * 0.35);
+    context.bezierCurveTo(x + size * 0.55, y - size * 1.02, x + size * 1.25, y - size * 0.12, x, y + size * 0.72);
+    context.closePath();
+    context.fill();
+  }
+
+  function wrapText(value, x, y, size, colour, maxWidth, lineHeight = 20, weight = '') {
+    const key = `${size}|${weight}`;
+    if (!fonts.has(key)) fonts.set(key, `${weight ? `${weight} ` : ''}${size}px ${FONT}`);
+    context.font = fonts.get(key);
+    context.fillStyle = colour;
+    context.textAlign = 'left';
+    const words = String(value).split(/\s+/);
+    let line = '';
+    let lines = 0;
+    for (const word of words) {
+      const probe = line ? `${line} ${word}` : word;
+      if (context.measureText(probe).width > maxWidth && line) {
+        context.fillText(line, x, y + lines * lineHeight);
+        lines += 1;
+        line = word;
+      } else {
+        line = probe;
+      }
+    }
+    if (line) {
+      context.fillText(line, x, y + lines * lineHeight);
+      lines += 1;
+    }
+    return y + (lines - 1) * lineHeight;
   }
 
   function drawBackdrop(state) {
@@ -541,6 +585,20 @@ export function createRenderer(canvas) {
       }
     }
 
+    for (let i = 0; i < 3; i += 1) {
+      const pipX = inner.x + 7 + i * 8;
+      const pipY = inner.y + inner.h - 7;
+      circle(pipX, pipY, 2.4, i < (bed.fertility || 0) ? '#d9b24c' : 'rgba(255,245,220,0.2)');
+      if (i < (bed.fertility || 0)) circle(pipX - 0.6, pipY - 0.6, 0.8, 'rgba(255,255,255,0.7)');
+    }
+    if ((bed.fertility || 0) > 0) {
+      for (let i = 0; i < 5; i += 1) {
+        const fx = inner.x + 20 + ((i * 31 + col * 11) % (inner.w - 34));
+        const fy = inner.y + 16 + ((i * 19 + row * 7) % (inner.h - 30));
+        circle(fx, fy, 1.1, 'rgba(210,170,80,0.35)');
+      }
+    }
+
     if (bed.weed) drawWeed(inner, phase, age);
     if (bed.crop) drawCrop(state, bed, inner, age, phase);
 
@@ -769,6 +827,65 @@ export function createRenderer(canvas) {
     context.restore();
   }
 
+  function drawFestival(state, age) {
+    if (!state.festivalActive) return;
+    const s = state.season;
+    const x0 = GARDEN.x + 4;
+    const x1 = GARDEN.x + GRID.cols * BED.width + (GRID.cols - 1) * GAP.x - 4;
+    const y = GARDEN.y - 8;
+    context.strokeStyle = 'rgba(90,62,32,0.6)';
+    context.lineWidth = 1.4;
+    context.beginPath();
+    context.moveTo(x0, y);
+    context.quadraticCurveTo((x0 + x1) / 2, y + 14, x1, y);
+    context.stroke();
+    const colours = ['#e77aa4', '#f2c94c', '#6fae5a', '#7aa7c7', '#e08a2e'];
+    for (let i = 0; i < 18; i += 1) {
+      const t = i / 17;
+      const fx = x0 + (x1 - x0) * t;
+      const fy = y + Math.sin(t * Math.PI) * 11 + 1;
+      const sway = Math.sin(age * 2.2 + i) * 1.6;
+      context.fillStyle = colours[i % colours.length];
+      context.beginPath();
+      context.moveTo(fx - 5, fy);
+      context.lineTo(fx + 5, fy);
+      context.lineTo(fx + sway, fy + 11);
+      context.closePath();
+      context.fill();
+    }
+    const label = `${state.event.name.toUpperCase()} · FESTIVAL DAY`;
+    context.font = `700 10px ${FONT}`;
+    const width = context.measureText(label).width + 34;
+    const labelY = FIELD.height - BOT_H - 28;
+    panel(FIELD.width / 2 - width / 2, labelY, width, 18, 'rgba(255,252,240,0.94)', s.accent, 9, 1.5);
+    text(label, FIELD.width / 2, labelY + 13, 10, s.accent, 'center', 'bold');
+    for (let i = 0; i < 3; i += 1) {
+      const lx = GARDEN.x + 90 + i * 420;
+      const ly = y - 4;
+      circle(lx, ly, 3.4, '#ffe08a');
+      context.strokeStyle = 'rgba(120,80,30,0.5)';
+      context.lineWidth = 1;
+      line(lx, ly - 3, lx, ly - 10, 'rgba(120,80,30,0.5)', 1);
+    }
+  }
+
+  function drawFireflies(state, age) {
+    const mood = moodOf(state);
+    if (mood.night < 0.15 || state.settings?.reducedMotion) return;
+    for (let i = 0; i < 22; i += 1) {
+      const x = GARDEN.x + 20 + ((i * 137) % 920) + Math.sin(age * 0.5 + i) * 14;
+      const y = GARDEN.y + 28 + ((i * 83) % 460) + Math.cos(age * 0.4 + i * 1.7) * 10;
+      const glow = 0.35 + 0.35 * (0.5 + 0.5 * Math.sin(age * 2.6 + i));
+      const radius = 5 + (i % 3) * 2;
+      const grad = context.createRadialGradient(x, y, 0, x, y, radius * 3);
+      grad.addColorStop(0, `rgba(255,244,160,${glow * mood.night})`);
+      grad.addColorStop(1, 'rgba(255,244,160,0)');
+      context.fillStyle = grad;
+      context.fillRect(x - radius * 3, y - radius * 3, radius * 6, radius * 6);
+      circle(x, y, 1.3, `rgba(255,250,190,${0.5 + glow * 0.5})`);
+    }
+  }
+
   function drawPlayer(state, age) {
     const p = state.player;
     const s = state.season;
@@ -946,7 +1063,8 @@ export function createRenderer(canvas) {
 
   function drawWeather(state) {
     const bits = weatherBits(state.weather, state.season.key, state.time, state.frost);
-    for (const b of bits) {
+    const list = state.settings?.reducedMotion ? bits.filter((_, i) => i % 2 === 0) : bits;
+    for (const b of list) {
       context.save();
       context.translate(b.x, b.y);
       context.rotate(b.rot);
@@ -989,7 +1107,9 @@ export function createRenderer(canvas) {
 
   function drawParticles(state) {
     const list = state.particles.list;
+    const reduce = state.settings?.reducedMotion;
     for (let i = 0; i < list.length; i += 1) {
+      if (reduce && i % 2 === 1) continue;
       const p = list[i];
       if (!p || !p.active || p.kind === 'coinFly') continue;
       const t = p.age / p.life;
@@ -1039,6 +1159,10 @@ export function createRenderer(canvas) {
         context.fillStyle = p.hue || '#f2c94c';
         context.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.6);
         context.restore();
+        context.globalAlpha = 1;
+      } else if (p.kind === 'heart') {
+        context.globalAlpha = alpha;
+        heart(p.x, p.y, p.size * 0.8, `rgba(255,140,178,${alpha})`);
         context.globalAlpha = 1;
       }
     }
@@ -1154,40 +1278,63 @@ export function createRenderer(canvas) {
     if (!order) return;
     const r = orderRect();
     const v = villagerByKey(order.villager);
+    const level = heartLevel(state, order.villager);
+    const favorite = CROPS[v.favorite];
     panel(r.x, r.y, r.w, r.h, 'rgba(255,252,240,0.96)', '#c9a05f', 14, 2);
-    drawVillagerPortrait(r.x + 27, r.y + 49, v, age, 0.95);
-    text(v.name, r.x + 49, r.y + 18, 12, '#8a6a3a', 'left', 'bold');
-    text(v.role, r.x + 49, r.y + 31, 9, '#a08a62', 'left');
+    drawVillagerPortrait(r.x + 27, r.y + 47, v, age, 0.94);
+    text(v.name, r.x + 49, r.y + 17, 12, '#8a6a3a', 'left', 'bold');
+    text(v.role, r.x + 49, r.y + 30, 9, '#a08a62', 'left');
+    for (let i = 0; i < 5; i += 1) {
+      const hx = r.x + r.w - 16 - (4 - i) * 13;
+      heart(hx, r.y + 22, 3.4, i < level ? '#d96a8a' : 'rgba(0,0,0,0.12)');
+    }
     const crop = CROPS[order.crop];
     text(`${order.count} × ${crop.name}`, r.x + 49, r.y + 50, 12.5, '#4a3a20', 'left', 'bold');
     text(`reward ${order.reward}¢`, r.x + 49, r.y + 66, 12, '#b8862e', 'left', 'bold');
-    text(truncate(v.note, 35), r.x + 14, r.y + 85, 8.8, '#8a8070', 'left');
+    text(truncate(v.note, 36), r.x + 14, r.y + 88, 8.6, '#8a8070', 'left');
+    text(`gift: ${favorite.name} ${state.basket[v.favorite] > 0 ? 'ready' : '—'}`, r.x + r.w - 14, r.y + 88, 8.4, '#a08a62', 'right');
 
     const canFulfill = state.basket[order.crop] >= order.count && !order.delivered;
-    const label = order.delivered ? 'Delivered!' : canFulfill ? 'Deliver order' : `${state.basket[order.crop]}/${order.count} in basket`;
-    context.fillStyle = order.delivered ? '#c9d6b0' : hover ? '#f2d9a0' : '#fff7e6';
-    roundRect(r.x + 14, r.y + 94, r.w - 28, 25, 8);
+    const deliver = orderDeliverRect();
+    const label = order.delivered ? 'Delivered!' : canFulfill ? 'Deliver' : `${state.basket[order.crop]}/${order.count} basket`;
+    context.fillStyle = order.delivered ? '#c9d6b0' : hover && hover.id === 'order' ? '#f2d9a0' : '#fff7e6';
+    roundRect(deliver.x, deliver.y, deliver.w, deliver.h, 8);
     context.fill();
     context.strokeStyle = '#c9a05f';
-    context.lineWidth = 1.6;
-    roundRect(r.x + 14, r.y + 94, r.w - 28, 25, 8);
+    context.lineWidth = 1.4;
+    roundRect(deliver.x, deliver.y, deliver.w, deliver.h, 8);
     context.stroke();
-    text(label, r.x + r.w / 2, r.y + 111, 11, '#6b4a20', 'center', 'bold');
+    text(label, deliver.x + deliver.w / 2, deliver.y + 16, 10, '#6b4a20', 'center', 'bold');
+
+    const gift = orderGiftRect();
+    const canGift = !state.giftsToday[v.key] && state.basket[v.favorite] > 0;
+    context.fillStyle = state.giftsToday[v.key] ? 'rgba(0,0,0,0.05)' : canGift ? '#ffe7ef' : 'rgba(0,0,0,0.04)';
+    roundRect(gift.x, gift.y, gift.w, gift.h, 8);
+    context.fill();
+    context.strokeStyle = canGift ? '#d96a8a' : '#d8ccb8';
+    context.lineWidth = 1.4;
+    roundRect(gift.x, gift.y, gift.w, gift.h, 8);
+    context.stroke();
+    text(state.giftsToday[v.key] ? 'Gifted' : 'Gift ♥', gift.x + gift.w / 2, gift.y + 16, 9.6, canGift ? '#a04664' : '#a08a62', 'center', 'bold');
+    text('click the card for the village journal', r.x + r.w / 2, r.y + 146, 7.4, '#b0a68f', 'center');
   }
 
   function drawEvent(state) {
     const e = state.event || eventForSeason(state.season);
     const r = eventRect();
-    panel(r.x, r.y, r.w, r.h, 'rgba(255,250,236,0.9)', e.accent, 14, 2);
-    context.fillStyle = `${e.accent}22`;
+    const festival = state.festivalActive;
+    panel(r.x, r.y, r.w, r.h, festival ? 'rgba(255,248,225,0.98)' : 'rgba(255,250,236,0.9)', e.accent, 14, festival ? 3 : 2);
+    context.fillStyle = festival ? `${e.accent}33` : `${e.accent}22`;
     roundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 13);
     context.fill();
-    circle(r.x + 25, r.y + 26, 16, `${e.accent}33`);
-    text(e.glyph || '✦', r.x + 25, r.y + 32, 19, e.accent, 'center', 'bold');
-    text('SEASON FESTIVAL', r.x + 48, r.y + 17, 8.5, '#a08a62', 'left', 'bold');
-    text(e.name, r.x + 48, r.y + 34, 14, '#4a3a20', 'left', 'bold');
-    text(truncate(e.tagline, 38), r.x + 14, r.y + 55, 9.2, '#6b5a3a', 'left');
-    text(`Day ${state.inSeason} of ${DAYS_PER_SEASON}`, r.x + r.w - 12, r.y + 70, 8.5, '#a08a62', 'right');
+    circle(r.x + 25, r.y + 27, 16, `${e.accent}${festival ? '55' : '33'}`);
+    text(e.glyph || '✦', r.x + 25, r.y + 33, 19, e.accent, 'center', 'bold');
+    text(festival ? 'FESTIVAL TODAY' : 'SEASON FESTIVAL', r.x + 48, r.y + 17, 8.5, festival ? e.accent : '#a08a62', 'left', 'bold');
+    text(e.name, r.x + 48, r.y + 35, 14, '#4a3a20', 'left', 'bold');
+    text(truncate(e.tagline, 40), r.x + 14, r.y + 55, 8.8, '#6b5a3a', 'left');
+    const next = nextFestivalDay(state.day);
+    text(festival ? 'Celebrate all day — sales +20%' : `Festival in ${next - state.day} day${next - state.day === 1 ? '' : 's'}`, r.x + 14, r.y + 69, 8.4, festival ? '#a04664' : '#a08a62', 'left', 'bold');
+    text('J', r.x + r.w - 12, r.y + 69, 8.4, '#a08a62', 'right', 'bold');
   }
 
   function drawAlmanac(state) {
@@ -1213,20 +1360,22 @@ export function createRenderer(canvas) {
   function drawLedger(state) {
     const r = ledgerRect();
     panel(r.x, r.y, r.w, r.h, 'rgba(255,252,240,0.94)', '#c9a05f', 14, 2);
-    text('GARDEN LEDGER', r.x + 14, r.y + 20, 13, '#8a6a3a', 'left', 'bold');
+    text('GARDEN LEDGER', r.x + 14, r.y + 19, 13, '#8a6a3a', 'left', 'bold');
+    text(`♛ ${achievementCount(state)}/${ACHIEVEMENTS.length}`, r.x + r.w - 14, r.y + 19, 9.5, '#b8862e', 'right', 'bold');
     const planted = state.beds.flat().filter((b) => b.crop).length;
+    const hearts = Object.values(state.hearts || {}).reduce((sum, n) => sum + n, 0);
     const rows = [
       ['Crops growing', `${planted} of ${GRID.cols * GRID.rows}`],
       ['Harvested', `${state.stats.harvested}`],
-      ['Beds watered', `${state.stats.watered}`],
+      ['Gold crops', `${state.stats.goldHarvest || 0}`],
       ['Orders filled', `${state.stats.orders}`],
+      ['Village hearts', `${hearts}`],
       ['Market earned', `${state.stats.sold}¢`],
-      ['Best combo', `×${state.stats.bestCombo}`],
     ];
     for (let i = 0; i < rows.length; i += 1) {
-      const ry = r.y + 40 + i * 17.5;
-      text(rows[i][0], r.x + 14, ry, 9.6, '#8a8070', 'left');
-      text(rows[i][1], r.x + r.w - 14, ry, 10.2, '#4a3a20', 'right', 'bold');
+      const ry = r.y + 39 + i * 15;
+      text(rows[i][0], r.x + 14, ry, 9.4, '#8a8070', 'left');
+      text(rows[i][1], r.x + r.w - 14, ry, 9.9, '#4a3a20', 'right', 'bold');
     }
   }
 
@@ -1254,6 +1403,19 @@ export function createRenderer(canvas) {
       context.fillStyle = '#6b6b7a';
       roundRect(x - 4, y - 13, 13, 4, 2);
       context.fill();
+    } else if (t.key === 'feed') {
+      context.fillStyle = '#8a5a33';
+      roundRect(x - 10, y - 4, 20, 13, 4);
+      context.fill();
+      context.fillStyle = '#6b422a';
+      roundRect(x - 10, y - 4, 20, 4, 2);
+      context.fill();
+      context.strokeStyle = '#c9a05f';
+      context.lineWidth = 1.6;
+      context.beginPath();
+      context.arc(x, y - 4, 8, Math.PI, 0);
+      context.stroke();
+      for (let i = 0; i < 3; i += 1) circle(x - 5 + i * 5, y + 3, 1.4, '#d9b24c');
     } else {
       context.strokeStyle = '#6b6b7a';
       context.lineWidth = 2.5;
@@ -1309,15 +1471,18 @@ export function createRenderer(canvas) {
     for (let i = 0; i < TOOLS.length; i += 1) {
       const t = TOOLS[i];
       const rect = toolRect(i);
-      const active = state.player.tool === t.key || (t.key === 'harvest' && state.player.tool === 'harvest');
+      const active = state.player.tool === t.key;
       panel(rect.x, rect.y, rect.w, rect.h, active ? '#fff2cf' : 'rgba(0,0,0,0.05)', active ? '#d9a441' : null, 10, active ? 3 : 0);
-      drawToolIcon(t, rect.x + 22, y + 21);
-      text(t.label, rect.x + 38, y + 20, 10.5, active ? '#6b4a20' : '#8a8070', 'left', 'bold');
-      text(`[${i + 1}] lv${toolLevel(state, t.key)}`, rect.x + 38, y + 34, 8.2, '#a08a62', 'left', 'bold');
-      const info = toolInfo(state, t.key);
-      const pips = TOOL_LEVELS[t.key].length;
-      for (let p = 0; p < pips; p += 1) {
-        circle(rect.x + 10 + p * 6, rect.y + rect.h - 6, 2, p < info.level ? '#d9a441' : 'rgba(0,0,0,0.12)');
+      drawToolIcon(t, rect.x + 21, y + 21);
+      text(t.label, rect.x + 36, y + 19, 9.5, active ? '#6b4a20' : '#8a8070', 'left', 'bold');
+      if (t.key === 'feed') {
+        text(`[4] ${state.compost}`, rect.x + 36, y + 33, 8.2, state.compost > 0 ? '#a06a2e' : '#b05a3a', 'left', 'bold');
+        for (let p = 0; p < 3; p += 1) circle(rect.x + 9 + p * 6, rect.y + rect.h - 6, 2, p < Math.min(3, state.compost) ? '#8a5a33' : 'rgba(0,0,0,0.12)');
+      } else {
+        text(`[${i + 1}] lv${toolLevel(state, t.key)}`, rect.x + 36, y + 33, 8.2, '#a08a62', 'left', 'bold');
+        const info = toolInfo(state, t.key);
+        const pips = TOOL_LEVELS[t.key].length;
+        for (let p = 0; p < pips; p += 1) circle(rect.x + 9 + p * 6, rect.y + rect.h - 6, 2, p < info.level ? '#d9a441' : 'rgba(0,0,0,0.12)');
       }
     }
 
@@ -1327,9 +1492,9 @@ export function createRenderer(canvas) {
       const rect = seedRect(i);
       const active = state.player.seed === key && state.player.tool === 'seed';
       panel(rect.x, rect.y, rect.w, rect.h, active ? '#fff2cf' : 'rgba(0,0,0,0.05)', active ? '#d9a441' : null, 10, active ? 3 : 0);
-      drawSeedIcon(crop, rect.x + 17, y + 18, 0.86);
-      text(`${state.seeds[key]}`, rect.x + rect.w - 6, y + 14, 10, '#6b4a20', 'right', 'bold');
-      text(crop.short, rect.x + rect.w / 2, y + 33, 9.5, '#5b4a33', 'center', 'bold');
+      drawSeedIcon(crop, rect.x + 15, y + 18, 0.78);
+      text(`${state.seeds[key]}`, rect.x + rect.w - 5, y + 13, 9.5, '#6b4a20', 'right', 'bold');
+      text(crop.short, rect.x + rect.w / 2, y + 33, 9, '#5b4a33', 'center', 'bold');
       if (state.seeds[key] === 0) {
         context.fillStyle = 'rgba(255,255,255,0.45)';
         roundRect(rect.x, rect.y, rect.w, rect.h, 10);
@@ -1339,10 +1504,11 @@ export function createRenderer(canvas) {
 
     const basket = basketRect();
     const total = CROP_KEYS.reduce((sum, k) => sum + state.basket[k], 0);
-    panel(basket.x, basket.y, basket.w, basket.h, 'rgba(0,0,0,0.05)', null, 10, 0);
-    drawBasket(state, basket.x + 10, y + 22);
-    text('BASKET', basket.x + 56, y + 16, 9.5, '#8a6a3a', 'left', 'bold');
-    text(`${total} item${total === 1 ? '' : 's'}`, basket.x + 56, y + 32, 12.5, '#4a3a20', 'left', 'bold');
+    panel(basket.x, basket.y, basket.w, basket.h, hover && hover.id === 'market' ? '#f2e3c4' : 'rgba(0,0,0,0.05)', null, 10, 0);
+    drawBasket(state, basket.x + 9, y + 22);
+    text('BASKET', basket.x + 50, y + 15, 9, '#8a6a3a', 'left', 'bold');
+    text(`${total} item${total === 1 ? '' : 's'}`, basket.x + 50, y + 30, 11.5, '#4a3a20', 'left', 'bold');
+    text('K market', basket.x + 50, y + 41, 7.6, '#a08a62', 'left');
 
     const sell = sellRect();
     button(state, 'Sell', sell.x, sell.y, sell.w, hover && hover.id === 'sell');
@@ -1389,9 +1555,11 @@ export function createRenderer(canvas) {
     if (!hover) return null;
     const bed = hover.bed;
     if (!bed) return null;
-    if (state.player.tool === 'water') return bed.wet > 0 ? 'Already soaked' : 'Water this bed';
+    const soil = `soil ${bed.fertility}/3`;
+    if (state.player.tool === 'water') return bed.wet > 0 ? `Already soaked · ${soil}` : `Water this bed · ${soil}`;
     if (state.player.tool === 'hoe') return bed.weed ? 'Clear the weed' : bed.tilled ? 'Already tilled' : 'Till this bed';
-    if (state.player.tool === 'harvest') return isHarvestable(bed) ? 'Harvest!' : stageName(bed) === '' ? 'Empty bed' : `Not ready (${stageName(bed)})`;
+    if (state.player.tool === 'feed') return !bed.tilled ? 'Till this bed first' : bed.fertility >= 3 ? 'Soil is rich already' : state.compost <= 0 ? 'No compost in the barrow' : `Compost · ${soil}`;
+    if (state.player.tool === 'harvest') return isHarvestable(bed) ? `Harvest! · ${soil}` : stageName(bed) === '' ? 'Empty bed' : `Not ready (${stageName(bed)})`;
     if (state.player.tool === 'seed') return bed.crop ? 'Bed is planted' : bed.tilled ? 'Plant a seed' : 'Till this bed first';
     return null;
   }
@@ -1406,23 +1574,85 @@ export function createRenderer(canvas) {
 
   function drawSummary(state) {
     const s = state.summary;
-    if (!s || s.time <= 0) return;
-    const w = 470;
-    const h = 232;
-    const x = FIELD.width / 2 - w / 2;
-    const y = 212;
-    panel(x, y, w, h, 'rgba(255,252,240,0.98)', '#c9a05f', 16, 3);
-    text('Day ends', x + w / 2, y + 42, 29, '#4a3a20', 'center', 'bold');
-    text(`Crops reached a new stage: ${s.crops}`, x + w / 2, y + 78, 16, '#6b5a3a', 'center');
-    const grew = (s.grew || []).slice(0, 7);
-    for (let i = 0; i < grew.length; i += 1) {
-      const gx = x + w / 2 - Math.min(grew.length, 7) * 24 + 24 + i * 48;
-      drawSeedIcon(CROPS[grew[i].key], gx, y + 108, 0.8);
-      text(`stage ${grew[i].stage}`, gx, y + 126, 7.5, '#8a6a3a', 'center');
+    if (!s) return;
+    const r = summaryRect();
+    const x = r.x;
+    const y = r.y;
+    const w = r.w;
+    const h = r.h;
+    context.fillStyle = 'rgba(0,0,0,0.34)';
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    panel(x, y, w, h, 'rgba(255,252,240,0.99)', '#d9a441', 18, 3);
+    text('DAY IN REVIEW', x + w / 2, y + 28, 10, '#a08a62', 'center', 'bold');
+    text(`Day ${s.day} ends`, x + w / 2, y + 60, 30, '#4a3a20', 'center', 'bold');
+    text(`${s.season.name} · tomorrow ${s.nextSeason.name}${isFestivalDay(s.day + 1) ? ' · FESTIVAL' : ''}`, x + w / 2, y + 84, 12, '#6b5a3a', 'center');
+
+    const stats = [
+      [`${s.earned}¢`, 'earned'],
+      [`${s.harvested}`, 'harvested'],
+      [`${s.orders}`, 'orders filled'],
+      [`${s.planted}`, 'planted'],
+    ];
+    for (let i = 0; i < stats.length; i += 1) {
+      const sx = x + 38 + i * 155;
+      panel(sx, y + 102, 144, 58, 'rgba(0,0,0,0.045)', null, 11, 0);
+      text(stats[i][0], sx + 12, y + 131, 21, '#b8862e', 'left', 'bold');
+      text(stats[i][1], sx + 12, y + 148, 9.4, '#8a6a3a', 'left');
     }
-    text(`Purse: ${state.coins}¢`, x + w / 2, y + 158, 16, '#b8862e', 'center', 'bold');
-    text('The night falls, the soil dries, the year turns.', x + w / 2, y + 188, 11.5, '#9a8f7a', 'center');
-    text('Click or press Enter to sleep', x + w / 2, y + 210, 10, '#a08a62', 'center');
+
+    text('CROPS THAT GREW', x + 38, y + 184, 9, '#8a6a3a', 'left', 'bold');
+    const grew = (s.grew || []).slice(0, 7);
+    if (grew.length === 0) {
+      text('A quiet day in the beds. Water and compost for tomorrow.', x + 38, y + 208, 11, '#9a8f7a', 'left');
+    } else {
+      for (let i = 0; i < grew.length; i += 1) {
+        const gx = x + 52 + i * 84;
+        panel(gx - 22, y + 194, 72, 48, 'rgba(255,244,210,0.6)', null, 8, 0);
+        drawSeedIcon(CROPS[grew[i].key], gx, y + 213, 0.74);
+        text(`stage ${grew[i].stage}`, gx, y + 234, 7.4, '#8a6a3a', 'center');
+      }
+    }
+
+    const colY = y + 258;
+    panel(x + 38, colY, 288, 112, 'rgba(0,0,0,0.035)', null, 11, 0);
+    text('TODAY IN THE GARDEN', x + 52, colY + 20, 9, '#8a6a3a', 'left', 'bold');
+    const dayRows = [
+      ['Watered', `${s.watered} beds`],
+      ['Composted', `${s.composted} beds`],
+      ['Gifts', `${s.gifts} given`],
+      ['Purse', `${s.coins}¢`],
+    ];
+    for (let i = 0; i < dayRows.length; i += 1) {
+      const ry = colY + 40 + i * 17;
+      text(dayRows[i][0], x + 52, ry, 9.4, '#8a8070', 'left');
+      text(dayRows[i][1], x + 312, ry, 9.8, '#4a3a20', 'right', 'bold');
+    }
+
+    panel(x + 354, colY, 288, 112, 'rgba(255,244,150,0.35)', '#d9a441', 11, 1.2);
+    text('MARKET & VILLAGE', x + 368, colY + 20, 9, '#8a6a3a', 'left', 'bold');
+    const hot = CROPS[s.marketHot] ?? CROPS.tomato;
+    text(`Hot crop: ${hot.name}`, x + 368, colY + 41, 11, '#6b4a20', 'left', 'bold');
+    text(`Festival: ${s.festival ? 'today!' : 'not today'}`, x + 368, colY + 58, 9.4, '#6b5a3a', 'left');
+    const quest = state.quest;
+    if (quest) {
+      const p = questProgress(quest);
+      text(`Quest: ${truncate(quest.title, 28)}`, x + 368, colY + 77, 9, '#6b5a3a', 'left');
+      text(`${p.done}/${p.total}`, x + 628, colY + 77, 9, '#6b5a3a', 'right', 'bold');
+    }
+
+    const unlocked = s.achievements || [];
+    text('ACHIEVEMENTS', x + 38, y + 396, 9, '#8a6a3a', 'left', 'bold');
+    if (!unlocked.length) text('None yet today — the journal is waiting.', x + 38, y + 416, 10.5, '#9a8f7a', 'left');
+    else {
+      for (let i = 0; i < Math.min(unlocked.length, 4); i += 1) {
+        const ax = x + 38 + i * 158;
+        panel(ax, y + 402, 148, 30, 'rgba(255,244,210,0.8)', '#d9a441', 8, 1);
+        text(`${unlocked[i].icon} ${unlocked[i].title}`, ax + 9, y + 421, 9, '#6b4a20', 'left', 'bold');
+      }
+    }
+    panel(x + w / 2 - 150, y + h - 50, 300, 36, '#fff2cf', '#d9a441', 10, 2);
+    text('Next day  ▸', x + w / 2, y + h - 27, 14, '#6b4a20', 'center', 'bold');
+    text('Enter / click', x + w - 26, y + h - 20, 9, '#a08a62', 'right');
   }
 
   function drawWin(state) {
@@ -1528,20 +1758,22 @@ export function createRenderer(canvas) {
       ['Move', 'WASD or arrow keys'],
       ['Water', 'click a bed with the can (1)'],
       ['Till & weed', 'click with the hoe (2)'],
+      ['Compost', 'click a tilled bed with tool 4 — richer soil, better crops'],
       ['Plant', 'pick a seed, click a tilled bed'],
       ['Harvest', 'click a ripe crop with the pick (3)'],
+      ['Quality', 'common, silver and gold crops pay 1× / 1.65× / 2.5×'],
       ['Combo', 'pick again within 5 seconds for bonus crops'],
-      ['Sell', 'basket button, or deliver villager orders'],
-      ['Seasons', 'crops grow faster and sell for more in their season'],
-      ['Upgrades', 'spend coins in the shop on cans, hoes and snips'],
-      ['Sleep', 'button or N — watered beds grow overnight'],
+      ['Village', 'click the order card or V — orders, gifts, hearts, quests'],
+      ['Market', 'prices drift daily; one crop is hot; festivals add +20%'],
+      ['Journal', 'J calendar · C calendar · K market · O settings'],
+      ['Sleep', 'button or N — read the day summary, then start tomorrow'],
     ];
     for (let i = 0; i < lines.length; i += 1) {
       const ly = y + 86 + i * 30;
       text(lines[i][0], x + 38, ly, 14, '#b8862e', 'left', 'bold');
       text(lines[i][1], x + 176, ly, 13.5, '#5b4a33', 'left');
     }
-    text('Goal: earn 300¢ at market for Garden of the Year', x + w / 2, y + h - 52, 12.5, '#4a3a20', 'center', 'bold');
+    text('Goal: earn 300¢ at market for Garden of the Year · 12 awards to find', x + w / 2, y + h - 52, 12.5, '#4a3a20', 'center', 'bold');
     text('Esc to close', x + w / 2, y + h - 26, 12, '#9a8f7a', 'center');
   }
 
@@ -1558,10 +1790,10 @@ export function createRenderer(canvas) {
     text(`${tutorial.step + 1}`, r.x + 70, r.y + 84, 34, '#fff8e1', 'center', 'bold');
     text('A LITTLE GARDEN GUIDE', r.x + 124, r.y + 48, 10, '#a08a62', 'left', 'bold');
     text(step.title, r.x + 124, r.y + 78, 26, '#4a3a20', 'left', 'bold');
-    text(step.body, r.x + 50, r.y + 142, 15, '#5b4a33', 'left');
-    panel(r.x + 50, r.y + 176, r.w - 100, 60, 'rgba(255,244,210,0.7)', null, 12, 0);
-    text('TIP', r.x + 68, r.y + 199, 10, '#b8862e', 'left', 'bold');
-    text(step.hint, r.x + 68, r.y + 220, 13, '#6b4a20', 'left');
+    wrapText(step.body, r.x + 50, r.y + 120, 15, '#5b4a33', r.w - 100, 20);
+    panel(r.x + 50, r.y + 196, r.w - 100, 60, 'rgba(255,244,210,0.7)', null, 12, 0);
+    text('TIP', r.x + 68, r.y + 217, 10, '#b8862e', 'left', 'bold');
+    wrapText(step.hint, r.x + 68, r.y + 238, 13, '#6b4a20', r.w - 136, 18);
     const controls = [
       ['1 Water', '2 Hoe', '3 Pick'],
       ['Click a bed', 'N Sleep', 'H Help'],
@@ -1569,7 +1801,7 @@ export function createRenderer(canvas) {
     for (let row = 0; row < controls.length; row += 1) {
       for (let col = 0; col < 3; col += 1) {
         const cx = r.x + 58 + col * 190;
-        const cy = r.y + 276 + row * 34;
+        const cy = r.y + 290 + row * 32;
         panel(cx - 8, cy - 18, 160, 26, 'rgba(0,0,0,0.045)', null, 8, 0);
         text(controls[row][col], cx, cy, 12, '#6b5a3a', 'left', 'bold');
       }
@@ -1612,6 +1844,13 @@ export function createRenderer(canvas) {
       text(`Buy 1`, row.x + row.w - 60, ry + 26, 11, '#6b4a20', 'center', 'bold');
     }
 
+    const compost = shopCompostRect();
+    panel(compost.x, compost.y, compost.w, compost.h, hover && hover.id === 'compost' ? 'rgba(255,244,210,0.9)' : 'rgba(255,244,150,0.35)', '#c9a05f', 10, 1.5);
+    text('Compost bundle', compost.x + 14, compost.y + 17, 12, '#4a3a20', 'left', 'bold');
+    text(`3 compost · ${state.compost} in barrow · fertilise beds for quality`, compost.x + 14, compost.y + 32, 8.8, '#6b5a3a', 'left');
+    panel(compost.x + compost.w - 104, compost.y + 8, 96, compost.h - 16, hover && hover.id === 'compost' ? '#e8d8b8' : '#fff7e6', '#c9a05f', 8, 1.5);
+    text('Buy 3 · 8¢', compost.x + compost.w - 56, compost.y + 26, 9.5, '#6b4a20', 'center', 'bold');
+
     for (let i = 0; i < TOOL_KEYS.length; i += 1) {
       const key = TOOL_KEYS[i];
       const rect = shopUpgradeRect(key);
@@ -1643,6 +1882,280 @@ export function createRenderer(canvas) {
       text('Your garden is fully expanded.', expand.x + 14, expand.y + 28, 11.5, '#4a3a20', 'left', 'bold');
     }
     text('Esc or click outside to close', x + w / 2, y + h - 18, 11, '#9a8f7a', 'center');
+  }
+
+  function basketTiers(state, key) {
+    const total = Math.max(0, state.basket[key] | 0);
+    const stored = state.qualityBasket?.[key] ?? [0, 0, 0];
+    const counts = [stored[0] | 0, stored[1] | 0, stored[2] | 0];
+    let sum = counts[0] + counts[1] + counts[2];
+    if (sum < total) counts[0] += total - sum;
+    if (sum > total) {
+      let excess = sum - total;
+      for (let i = 2; i >= 0 && excess > 0; i -= 1) {
+        const cut = Math.min(excess, counts[i]);
+        counts[i] -= cut;
+        excess -= cut;
+      }
+    }
+    return counts;
+  }
+
+  function journalHeading(title, subtitle) {
+    const c = journalContentRect();
+    text(title, c.x + 8, c.y + 22, 20, '#4a3a20', 'left', 'bold');
+    text(subtitle, c.x + 8, c.y + 40, 9.6, '#8a8070', 'left');
+  }
+
+  function drawJournalCalendar(state) {
+    const c = journalContentRect();
+    journalHeading('THE YEAR AHEAD', `Today is day ${state.day} · ${state.season.name}, day ${state.inSeason} of ${DAYS_PER_SEASON}. Festivals fall on day ${FESTIVAL_DAY}.`);
+    const rowY = c.y + 54;
+    const rowH = 74;
+    for (let si = 0; si < SEASONS.length; si += 1) {
+      const season = SEASONS[si];
+      const y = rowY + si * (rowH + 8);
+      const active = si === state.seasonIndex;
+      panel(c.x + 4, y, c.w - 8, rowH, active ? 'rgba(255,244,210,0.7)' : 'rgba(0,0,0,0.035)', active ? season.accent : null, 11, active ? 2 : 0);
+      circle(c.x + 22, y + 22, 7, season.accent);
+      text(season.name, c.x + 36, y + 26, 13, '#4a3a20', 'left', 'bold');
+      const ev = eventForSeason(season);
+      text(`${ev.glyph} ${ev.name}`, c.x + 12, y + 44, 8.6, '#8a6a3a', 'left', 'bold');
+      text(`day ${FESTIVAL_DAY}`, c.x + 12, y + 57, 8, '#a08a62', 'left');
+      for (let d = 0; d < DAYS_PER_SEASON; d += 1) {
+        const day = si * DAYS_PER_SEASON + d + 1;
+        const cell = { x: c.x + 116 + d * 108, y: y + 8, w: 100, h: rowH - 16 };
+        const isToday = day === state.day;
+        const fest = d + 1 === FESTIVAL_DAY;
+        panel(cell.x, cell.y, cell.w, cell.h, isToday ? '#fff2cf' : fest ? `${season.accent}22` : 'rgba(255,252,240,0.72)', isToday ? season.accent : fest ? season.accent : 'rgba(0,0,0,0.06)', 8, isToday ? 2.5 : 1);
+        const forecast = weatherForDay(season.key, day, season.key === 'autumn' && d === DAYS_PER_SEASON - 1);
+        text(`D${d + 1}`, cell.x + 8, cell.y + 17, 8.5, isToday ? '#6b4a20' : '#8a8070', 'left', 'bold');
+        text(forecast.glyph, cell.x + cell.w - 10, cell.y + 17, 10, season.accent, 'right', 'bold');
+        text(fest ? 'FESTIVAL' : isToday ? 'TODAY' : '', cell.x + 8, cell.y + 34, 7.6, fest ? '#a04664' : '#3f7a3f', 'left', 'bold');
+        if (fest) {
+          for (let p = 0; p < 6; p += 1) circle(cell.x + 12 + p * 15, cell.y + 45, 2.4, ['#e77aa4', '#f2c94c', '#6fae5a'][p % 3]);
+        } else if (isToday) {
+          text(`${state.festivalActive ? 'celebrate!' : 'growing'}`, cell.x + 8, cell.y + 45, 7.2, '#8a6a3a', 'left');
+        }
+      }
+    }
+    const fy = c.y + 376;
+    const next = nextFestivalDay(state.day);
+    const hot = CROPS[state.marketHot] ?? CROPS.tomato;
+    panel(c.x + 4, fy, 440, 86, 'rgba(255,244,150,0.35)', '#d9a441', 12, 1.4);
+    text("TODAY'S ALMANAC", c.x + 18, fy + 20, 9, '#8a6a3a', 'left', 'bold');
+    text(`${state.event.glyph} ${state.event.name} · ${state.event.tagline}`, c.x + 18, fy + 39, 10, '#6b4a20', 'left', 'bold');
+    text(`Next festival in ${next - state.day} day${next - state.day === 1 ? '' : 's'} · hot crop ${hot.name}`, c.x + 18, fy + 57, 9.2, '#6b5a3a', 'left');
+    text('Click a season panel to read the same calendar in play.', c.x + 18, fy + 74, 8.4, '#a08a62', 'left');
+    panel(c.x + 460, fy, c.w - 464, 86, 'rgba(0,0,0,0.035)', null, 12, 0);
+    text('SEASON PERKS', c.x + 474, fy + 20, 9, '#8a6a3a', 'left', 'bold');
+    text(`${state.event.name}: ${state.event.tagline}`, c.x + 474, fy + 39, 9.2, '#6b4a20', 'left', 'bold');
+    text('Festival days add +20% to every market sale.', c.x + 474, fy + 56, 9.2, '#6b5a3a', 'left');
+    text('Festival days are marked with a pennant in the garden.', c.x + 474, fy + 72, 8.4, '#a08a62', 'left');
+  }
+
+  function drawJournalVillage(state) {
+    const c = journalContentRect();
+    journalHeading('THE VILLAGE', 'Fill orders, give a favourite gift, and finish the current village quest.');
+    const quest = state.quest;
+    panel(c.x + 4, c.y + 50, c.w - 8, 84, 'rgba(255,244,150,0.32)', '#d9a441', 12, 1.4);
+    if (quest) {
+      const giver = villagerByKey(quest.villager);
+      const p = questProgress(quest);
+      drawVillagerPortrait(c.x + 38, c.y + 92, giver, state.time, 0.9);
+      text(quest.done ? 'QUEST COMPLETE' : 'VILLAGE QUEST', c.x + 66, c.y + 69, 8.5, '#a08a62', 'left', 'bold');
+      text(quest.title, c.x + 66, c.y + 88, 15, '#4a3a20', 'left', 'bold');
+      text(`${giver.name} · ${p.done}/${p.total} delivered · reward ${quest.reward}¢`, c.x + 66, c.y + 105, 9.2, '#6b5a3a', 'left');
+      for (let i = 0; i < quest.steps.length; i += 1) {
+        const step = quest.steps[i];
+        const sx = c.x + 330 + i * 230;
+        const sy = c.y + 73;
+        const crop = CROPS[step.crop];
+        drawSeedIcon(crop, sx, sy + 10, 0.7);
+        text(`${step.progress}/${step.need} × ${crop.name}`, sx + 14, sy + 12, 9.4, '#6b4a20', 'left', 'bold');
+        panel(sx + 14, sy + 20, 182, 8, 'rgba(0,0,0,0.1)', null, 4, 0);
+        const frac = Math.min(1, step.progress / step.need);
+        context.fillStyle = frac >= 1 ? '#6fae5a' : '#d9a441';
+        roundRect(sx + 14, sy + 20, Math.max(3, 182 * frac), 8, 4);
+        context.fill();
+        text(step.progress >= step.need ? 'done' : `${step.need - step.progress} to go`, sx + 14, sy + 42, 8, '#8a8070', 'left');
+      }
+    } else {
+      text('A new village quest arrives with the morning.', c.x + 24, c.y + 96, 13, '#6b5a3a', 'left');
+    }
+
+    for (let i = 0; i < VILLAGERS.length; i += 1) {
+      const v = VILLAGERS[i];
+      const card = journalCardRect(i);
+      const level = heartLevel(state, v.key);
+      const favorite = CROPS[v.favorite];
+      const onOrder = state.order && state.order.villager === v.key && !state.order.delivered;
+      panel(card.x, card.y, card.w, card.h, onOrder ? 'rgba(255,244,150,0.38)' : 'rgba(0,0,0,0.035)', onOrder ? '#d9a441' : 'rgba(0,0,0,0.06)', 11, onOrder ? 2 : 1);
+      drawVillagerPortrait(card.x + 42, card.y + 40, v, state.time, 1.15);
+      text(v.name, card.x + 74, card.y + 21, 12.5, '#4a3a20', 'left', 'bold');
+      text(v.role, card.x + 74, card.y + 35, 8.6, '#a08a62', 'left');
+      for (let h = 0; h < 5; h += 1) heart(card.x + 78 + h * 12, card.y + 50, 3.2, h < level ? '#d96a8a' : 'rgba(0,0,0,0.12)');
+      text(`loves ${favorite.name}`, card.x + 74, card.y + 68, 8.8, '#6b5a3a', 'left', 'bold');
+      if (onOrder) text(`today: ${state.order.count} × ${CROPS[state.order.crop].name}`, card.x + 174, card.y + 68, 8.4, '#a06a2e', 'left', 'bold');
+
+      const gift = journalGiftRect(i);
+      const gifted = !!state.giftsToday[v.key];
+      const canGift = !gifted && state.basket[v.favorite] > 0;
+      panel(gift.x, gift.y, gift.w, gift.h, gifted ? 'rgba(0,0,0,0.05)' : canGift ? '#ffe7ef' : 'rgba(0,0,0,0.04)', canGift ? '#d96a8a' : 'rgba(0,0,0,0.1)', 8, 1.2);
+      text(gifted ? 'Gifted' : canGift ? 'Gift ♥' : `Need ${favorite.short}`, gift.x + gift.w / 2, gift.y + 17, 8.6, canGift ? '#a04664' : '#a08a62', 'center', 'bold');
+    }
+  }
+
+  function salePriceNow(state, key, qi) {
+    const crop = CROPS[key];
+    const loved = seasonLoves(crop, state.season);
+    const bonus = eventPriceBonus(state.event, key);
+    return cropMarketPrice(state, key, qi, loved, bonus) * (state.festivalActive ? 1.2 : 1);
+  }
+
+  function drawJournalMarket(state) {
+    const c = journalContentRect();
+    journalHeading('MARKET DAY', 'Prices drift every day and one crop is hot. Quality comes from soil, season, combo and snips.');
+    const hot = CROPS[state.marketHot] ?? CROPS.tomato;
+    panel(c.x + 4, c.y + 50, c.w - 8, 48, 'rgba(255,244,150,0.36)', '#d9a441', 11, 1.4);
+    text('HOT CROP', c.x + 20, c.y + 68, 8.6, '#a08a62', 'left', 'bold');
+    drawSeedIcon(hot, c.x + 34, c.y + 84, 0.8);
+    text(hot.name, c.x + 54, c.y + 81, 14, '#4a3a20', 'left', 'bold');
+    const hotEntry = marketEntry(state, hot.key);
+    text(`${hotEntry.hot ? 'in demand' : 'steady'} · ×${hotEntry.mult.toFixed(2)} · ${salePriceNow(state, hot.key, 0)}¢ common`, c.x + 150, c.y + 81, 9.2, '#6b5a3a', 'left');
+    text('Quality multipliers: Common ×1.0 · Silver ×1.65 · Gold ×2.5', c.x + c.w - 20, c.y + 68, 8.4, '#8a6a3a', 'right');
+
+    const headY = c.y + 112;
+    const cols = [
+      ['CROP', c.x + 14, 'left'], ['TODAY', c.x + 156, 'right'], ['TREND', c.x + 224, 'left'],
+      ['C', c.x + 330, 'right'], ['S', c.x + 412, 'right'], ['G', c.x + 494, 'right'],
+      ['BASKET', c.x + 600, 'left'], ['7-DAY', c.x + 738, 'left'],
+    ];
+    for (const [label, x, align] of cols) text(label, x, headY, 8.2, '#a08a62', align, 'bold');
+    line(c.x + 10, headY + 6, c.x + c.w - 12, headY + 6, 'rgba(0,0,0,0.1)', 1);
+    for (let i = 0; i < CROP_KEYS.length; i += 1) {
+      const key = CROP_KEYS[i];
+      const crop = CROPS[key];
+      const y = c.y + 136 + i * 38;
+      const entry = marketEntry(state, key);
+      const trend = marketTrend(state, key);
+      const tiers = basketTiers(state, key);
+      panel(c.x + 4, y - 16, c.w - 8, 32, entry.hot ? 'rgba(255,244,150,0.32)' : i % 2 ? 'rgba(0,0,0,0.025)' : 'rgba(0,0,0,0.045)', null, 7, 0);
+      drawSeedIcon(crop, c.x + 22, y, 0.65);
+      text(crop.name, c.x + 36, y + 4, 10, '#4a3a20', 'left', 'bold');
+      if (entry.hot) text('HOT', c.x + 104, y + 4, 7.4, '#a04664', 'left', 'bold');
+      text(`${Math.round(salePriceNow(state, key, 0))}¢`, c.x + 156, y + 4, 10, '#6b4a20', 'right', 'bold');
+      text(`${trend.glyph} ${trend.label}`, c.x + 224, y + 4, 8.4, trend.colour, 'left', 'bold');
+      text(`${Math.round(salePriceNow(state, key, 0))}`, c.x + 330, y + 4, 9, '#8a8070', 'right');
+      text(`${Math.round(salePriceNow(state, key, 1))}`, c.x + 412, y + 4, 9, '#6b7280', 'right');
+      text(`${Math.round(salePriceNow(state, key, 2))}`, c.x + 494, y + 4, 9, '#b8862e', 'right');
+      text(`${tiers[0]} / ${tiers[1]} / ${tiers[2]}`, c.x + 600, y + 4, 8.6, '#6b5a3a', 'left');
+      const history = state.marketHistory?.[key] ?? [entry.mult];
+      const hx = c.x + 738;
+      const hy = y + 8;
+      for (let p = 0; p < history.length; p += 1) {
+        const bar = Math.max(2, Math.min(18, (history[p] - 0.7) * 28));
+        context.fillStyle = p === history.length - 1 ? trend.colour : 'rgba(138,128,112,0.45)';
+        roundRect(hx + p * 12, hy - bar, 7, bar, 2);
+        context.fill();
+      }
+    }
+    const sell = marketSellRect();
+    const total = CROP_KEYS.reduce((sum, key) => sum + state.basket[key], 0);
+    text(`Basket: ${total} item${total === 1 ? '' : 's'} · festival ${state.festivalActive ? '+20% active' : 'not today'}`, c.x + 12, c.y + 440, 9.4, '#6b5a3a', 'left');
+    panel(sell.x, sell.y, sell.w, sell.h, total > 0 ? '#fff2cf' : 'rgba(0,0,0,0.05)', '#d9a441', 10, 2);
+    text(total > 0 ? 'Sell all' : 'Basket empty', sell.x + sell.w / 2, sell.y + 24, 12, total > 0 ? '#6b4a20' : '#a08a62', 'center', 'bold');
+  }
+
+  function drawJournalAwards(state) {
+    const c = journalContentRect();
+    const count = achievementCount(state);
+    journalHeading('GARDEN AWARDS', `${count} of ${ACHIEVEMENTS.length} earned. Every award is visible in normal play.`);
+    const cardW = 284;
+    const cardH = 92;
+    for (let i = 0; i < ACHIEVEMENTS.length; i += 1) {
+      const a = ACHIEVEMENTS[i];
+      const col = i % 3;
+      const row = Math.floor(i / 3);
+      const x = c.x + 10 + col * 300;
+      const y = c.y + 56 + row * 104;
+      const unlocked = !!state.achievements?.[a.key];
+      panel(x, y, cardW, cardH, unlocked ? 'rgba(255,244,150,0.42)' : 'rgba(0,0,0,0.035)', unlocked ? '#d9a441' : 'rgba(0,0,0,0.08)', 12, unlocked ? 2 : 1);
+      circle(x + 34, y + 34, 20, unlocked ? '#f2c94c' : 'rgba(0,0,0,0.1)');
+      text(a.icon, x + 34, y + 41, 19, unlocked ? '#fff8e1' : '#b0a68f', 'center', 'bold');
+      text(a.title, x + 64, y + 27, 12.5, unlocked ? '#4a3a20' : '#8a8070', 'left', 'bold');
+      text(truncate(a.desc, 40), x + 64, y + 45, 8.6, '#8a8070', 'left');
+      if (unlocked) {
+        const day = state.achievements[a.key]?.day;
+        text(`earned${day ? ` on day ${day}` : ''}`, x + 64, y + 64, 8.2, '#a06a2e', 'left', 'bold');
+        star(x + cardW - 22, y + 20, 6, '#f2c94c');
+      } else {
+        text('locked', x + 64, y + 64, 8.2, '#a08a62', 'left', 'bold');
+      }
+    }
+  }
+
+  function drawJournalSettings(state) {
+    const c = journalContentRect();
+    journalHeading('SETTINGS & SAVE', 'Your garden saves to this browser. Autosave writes after every day.');
+    const labels = [
+      ['Sound', 'Gentle synthesized chimes. Turn off for a silent garden.', 'sound'],
+      ['Reduced motion', 'Fewer petals, fireflies and confetti.', 'motion'],
+      ['Hover hints', 'Show the bed tooltip under the pointer.', 'hints'],
+      ['Autosave', 'Save the garden after each day and major purchase.', 'autosave'],
+    ];
+    for (let i = 0; i < labels.length; i += 1) {
+      const r = settingsRowRect(i);
+      const key = labels[i][2];
+      const on = key === 'motion' ? !state.settings.reducedMotion : !!state.settings[key];
+      panel(r.x, r.y, r.w, r.h, 'rgba(0,0,0,0.035)', 'rgba(0,0,0,0.07)', 10, 1);
+      text(labels[i][0], r.x + 16, r.y + 18, 12, '#4a3a20', 'left', 'bold');
+      text(labels[i][1], r.x + 16, r.y + 33, 8.8, '#8a8070', 'left');
+      panel(r.x + r.w - 96, r.y + 9, 80, 24, on ? '#e6f2d9' : 'rgba(0,0,0,0.06)', on ? '#7aa05a' : 'rgba(0,0,0,0.1)', 8, 1.5);
+      text(on ? 'ON' : 'OFF', r.x + r.w - 56, r.y + 26, 10, on ? '#3f7a3f' : '#8a8070', 'center', 'bold');
+    }
+    const actions = ['Save now', 'Load save', state.confirmReset ? 'Click again!' : 'Reset garden', 'Back'];
+    for (let i = 0; i < actions.length; i += 1) {
+      const r = settingsActionRect(i);
+     const danger = i === 2;
+      panel(r.x, r.y, r.w, r.h, danger && state.confirmReset ? '#f8d6c8' : i === 0 ? '#fff2cf' : 'rgba(0,0,0,0.04)', danger ? '#c2704e' : '#c9a05f', 10, 1.5);
+      text(actions[i], r.x + r.w / 2, r.y + 27, 11, danger ? '#a0462e' : '#6b4a20', 'center', 'bold');
+    }
+    const saved = state.savedAt ? new Date(state.savedAt).toLocaleString() : 'not yet';
+    text(`Save: ${saved}`, c.x + 44, c.y + 372, 9.2, '#6b5a3a', 'left');
+    text(`Garden day ${state.day} · ${state.season.name} · ${state.coins}¢ · v3.0.0`, c.x + 44, c.y + 390, 9.2, '#8a8070', 'left');
+    text('Save/load uses localStorage. The game never touches the network.', c.x + 44, c.y + 408, 9, '#a08a62', 'left');
+  }
+
+  function drawJournal(state, hover) {
+    const r = journalRect();
+    context.fillStyle = 'rgba(0,0,0,0.4)';
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    panel(r.x, r.y, r.w, r.h, 'rgba(255,252,240,0.99)', '#c9a05f', 20, 3);
+    text('SUNFURROW JOURNAL', r.x + 16, r.y + 32, 11, '#8a6a3a', 'left', 'bold');
+    const tabs = [
+      ['calendar', 'Calendar', '☀'],
+      ['village', 'Village', '♥'],
+      ['market', 'Market', '¢'],
+      ['awards', 'Awards', '♛'],
+      ['settings', 'Settings', '⚙'],
+    ];
+    const active = state.journalTab ?? 'calendar';
+    for (let i = 0; i < tabs.length; i += 1) {
+      const tr = journalTabRect(i);
+      const on = tabs[i][0] === active;
+      panel(tr.x, tr.y, tr.w, tr.h, on ? '#fff2cf' : 'rgba(0,0,0,0.04)', on ? '#d9a441' : 'rgba(0,0,0,0.06)', 9, on ? 2 : 1);
+      text(`${tabs[i][2]} ${tabs[i][1]}`, tr.x + tr.w / 2, tr.y + 21, 10.5, on ? '#6b4a20' : '#8a8070', 'center', 'bold');
+    }
+    const close = journalCloseRect();
+    panel(close.x, close.y, close.w, close.h, hover && hover.id === 'journal-close' ? '#f0dfc0' : 'rgba(0,0,0,0.04)', 'rgba(0,0,0,0.08)', 8, 1);
+    text('×', close.x + close.w / 2, close.y + 21, 17, '#6b4a20', 'center', 'bold');
+    if (active === 'village') drawJournalVillage(state);
+    else if (active === 'market') drawJournalMarket(state);
+    else if (active === 'awards') drawJournalAwards(state);
+    else if (active === 'settings') drawJournalSettings(state);
+    else drawJournalCalendar(state);
+    text('J journal · C calendar · V village · K market · O settings · Esc close', r.x + r.w / 2, r.y + r.h - 10, 8.4, '#a08a62', 'center');
   }
 
   function drawMiniBed(x, y, w, h, key, stage, age, index) {
@@ -1727,7 +2240,7 @@ export function createRenderer(canvas) {
     text('A COZY FOUR-SEASON GARDEN', FIELD.width / 2, py + 119, 14.5, '#8a6a3a', 'center', 'bold');
     text('Grow seven crops, welcome the villagers,', FIELD.width / 2, py + 150, 16, '#5b4a33', 'center');
     text('and keep a little patch of the world in bloom.', FIELD.width / 2, py + 172, 16, '#5b4a33', 'center');
-    const chips = ['7 CROPS', '4 SEASONS', 'VILLAGER ORDERS', 'TOOL UPGRADES'];
+    const chips = ['7 CROPS', '4 SEASONS', 'VILLAGER QUESTS', 'MARKET & QUALITY'];
     for (let i = 0; i < chips.length; i += 1) {
       const cw = 142;
       const cx = FIELD.width / 2 - (chips.length * cw + (chips.length - 1) * 8) / 2 + i * (cw + 8);
@@ -1775,8 +2288,8 @@ export function createRenderer(canvas) {
 
     const pulse = 0.62 + 0.38 * Math.sin(age * 3);
     panel(FIELD.width / 2 - 200, 552, 400, 46, `rgba(255,244,150,${0.82 + pulse * 0.16})`, '#d9a441', 15, 2);
-    text('Press Enter or click to start', FIELD.width / 2, 582, 20, '#5b3a1c', 'center', 'bold');
-    text('H  how to play   ·   M  shop   ·   N  sleep', FIELD.width / 2, 616, 11, '#6b5a3a', 'center');
+    text(state.loadedSave ? `Continue day ${state.day}` : 'Press Enter or click to start', FIELD.width / 2, 582, 20, '#5b3a1c', 'center', 'bold');
+    text('J  journal   ·   H  how to play   ·   M  shop   ·   N  sleep', FIELD.width / 2, 616, 11, '#6b5a3a', 'center');
 
     text('SEED PACKETS', FIELD.width / 2 - 174, 648, 9, '#fff8e1', 'left', 'bold');
     for (let i = 0; i < CROP_KEYS.length; i += 1) {
@@ -1789,8 +2302,28 @@ export function createRenderer(canvas) {
     }
     panel(FIELD.width / 2 + 186, 632, 38, 28, 'rgba(255,252,240,0.92)', '#c9a05f', 8, 1.2);
     drawBasket(state, FIELD.width / 2 + 195, 649);
-    text('WASD to walk  ·  click to garden  ·  H for help', FIELD.width / 2, 684, 12.5, '#fff8e1', 'center', 'bold');
+    text('WASD to walk  ·  click to garden  ·  J journal  ·  H help', FIELD.width / 2, 684, 12.5, '#fff8e1', 'center', 'bold');
     text('A year in the garden begins with one small seed.', FIELD.width / 2, 702, 11.5, '#ffe9c4', 'center');
+  }
+
+  function drawToasts(state) {
+    const list = (state.toasts || []).slice(0, 3);
+    for (let i = 0; i < list.length; i += 1) {
+      const toast = list[i];
+      const t = Math.max(0, Math.min(1, toast.time / toast.duration));
+      const x = 20;
+      const y = 98 + i * 52;
+      const w = 330;
+      panel(x, y, w, 44, 'rgba(58,44,26,0.9)', '#f2c94c', 10, 1.5);
+      circle(x + 22, y + 22, 13, 'rgba(242,201,76,0.28)');
+      text(toast.icon || '✦', x + 22, y + 28, 14, '#ffe08a', 'center', 'bold');
+      text(truncate(toast.title, 34), x + 42, y + 17, 10.4, '#fff6dc', 'left', 'bold');
+      text(truncate(toast.desc || '', 42), x + 42, y + 31, 8.6, '#e8d6ac', 'left');
+      panel(x + 42, y + 37, w - 54, 3, 'rgba(255,255,255,0.16)', null, 1.5, 0);
+      context.fillStyle = '#f2c94c';
+      roundRect(x + 42, y + 37, Math.max(2, (w - 54) * t), 3, 1.5);
+      context.fill();
+    }
   }
 
   function draw(state, screen, hover, mouse) {
@@ -1837,10 +2370,12 @@ export function createRenderer(canvas) {
     }
 
     drawWeather(state);
+    drawFestival(state, age);
     drawPlayer(state, age);
     drawCombo(state);
     drawParticles(state);
     drawTint(state);
+    drawFireflies(state, age);
     drawWordmark(state);
 
     drawCalendar(state);
@@ -1851,14 +2386,16 @@ export function createRenderer(canvas) {
     drawAlmanac(state);
     drawLedger(state);
     drawToolbar(state, hover);
-    if (hover && hover.bed) drawHint(hoverLabel(state, hover), mouse);
+    if (hover && hover.bed && state.settings?.hints !== false) drawHint(hoverLabel(state, hover), mouse);
     drawBanner(state);
+    drawToasts(state);
     drawFlyingCoins(state);
 
     if (screen === SCREEN_HELP) drawHelp();
     else if (screen === SCREEN_SHOP) drawShop(state, hover);
+    else if (screen === SCREEN_JOURNAL) drawJournal(state, hover);
 
-    if (state.summary && state.summary.time > 0) {
+    if (state.summary) {
       context.fillStyle = 'rgba(0,0,0,0.18)';
       context.fillRect(0, 0, FIELD.width, FIELD.height);
       drawSummary(state);
